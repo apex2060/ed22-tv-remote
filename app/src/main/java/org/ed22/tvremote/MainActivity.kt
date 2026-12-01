@@ -121,6 +121,40 @@ class MainActivity : Activity() {
     // --- Parent PIN (opens Setup) ---
 
     private fun askPin() {
+        // With Little Explorer here (right app, right signing key) its parent PIN opens Setup; otherwise this app's own PIN.
+        if (!KioskLink.verified(this)) return askLocalPin()
+        start("pin")
+        title("Parent PIN")
+        body("Type the parent PIN from Little Explorer to open Setup.", muted = true)
+        val field = pinField()
+        val msg = body("", top = 8)
+        var busy = false
+        val go = go@{
+            val typed = field.text.toString()
+            if (busy || typed.isEmpty()) return@go
+            busy = true
+            msg.text = "Checking…"
+            thread {
+                val a = KioskLink.verifyParentPin(this, typed)
+                runOnUiThread {
+                    busy = false
+                    if (page.tag != "pin") return@runOnUiThread
+                    when (a) {
+                        KioskPlan.Answer.Ok -> { hideKeyboard(); showIntro() }
+                        KioskPlan.Answer.Wrong -> { field.setText(""); msg.text = "That PIN isn't right." }
+                        is KioskPlan.Answer.Locked -> { field.setText(""); msg.text = "Too many tries. Wait ${(a.ms + 59_999) / 60_000} min and try again." }
+                        KioskPlan.Answer.Fallback -> { hideKeyboard(); askLocalPin() }   // no PIN set in Little Explorer yet, or it didn't answer
+                    }
+                }
+            }
+        }
+        field.setOnEditorActionListener { _, _, _ -> go(); true }
+        bigButton("OK") { go() }
+        lightButton("Back") { hideKeyboard(); showRemote() }
+    }
+
+    /** This app's own parent PIN (used when Little Explorer isn't here or has no parent PIN). */
+    private fun askLocalPin() {
         if (!pin.hasPin()) return showNewPin()
         start("pin")
         title("Parent PIN")
