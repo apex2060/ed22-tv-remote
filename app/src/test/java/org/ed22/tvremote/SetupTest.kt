@@ -1,0 +1,97 @@
+package org.ed22.tvremote
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+class SetupTest {
+    private val sha = "a".repeat(64)
+    private val manifest = """{"package":"org.ed22.holkiosk","versionCode":15,"versionName":"0.3.15","url":"https://x.test/a.apk","sha256":"$sha"}"""
+
+    class FakeTv(var accounts: Int = 0, var owner: String? = null, var installed: Long = 0, var dpmOut: String = "Success: Device owner set",
+                 var a11y: String = "null") : Tv {
+        val log = mutableListOf<String>()
+        var installs = 0
+        override fun shell(command: String): String {
+            log += command
+            return when {
+                command == "echo ok" -> "ok\n"
+                command == "dumpsys device_policy" -> owner?.let { "Device Owner:\n  admin=ComponentInfo{$it/$it.Admin}\n" } ?: "none"
+                command == "dumpsys account" -> "  Accounts: $accounts\n"
+                command.startsWith("dumpsys package") -> if (installed > 0) "versionCode=$installed minSdk=28" else ""
+                command.startsWith("dpm set-device-owner") -> dpmOut
+                command == "settings get secure enabled_accessibility_services" -> a11y
+                else -> ""
+            }
+        }
+        override fun install(apk: File): String { installs++; return "Success" }
+        override fun close() {}
+    }
+
+    inner class FakePhone(var fileSha: String = sha, var pkg: String = Plan.TV_PACKAGE, var cert: String = Plan.TV_CERT_SHA256) : Phone {
+        var downloads = 0
+        override fun fetchText(url: String) = manifest
+        override fun download(url: String, to: File): String { downloads++; to.writeText("apk"); return fileSha }
+        override fun apkInfo(apk: File) = pkg to listOf(cert)
+    }
+
+    private val dir: File = Files.createTempDirectory("tvr").toFile()
+
+    private fun run(tv: FakeTv, phone: Phone): List<Step> {
+        val steps = mutableListOf<Step>()
+        Setup({ tv }, phone, "https://x.test/update.json", dir).run { steps += it }
+        return steps
+    }
+
+    private fun fails(tv: FakeTv, phone: Phone, message: String) {
+        try { run(tv, phone); fail("expected a problem") } catch (e: Problem) { assertEquals(message, e.message) }
+    }
+
+    @Test fun freshTvDoesEveryStepInOrder() {
+        val tv = FakeTv()
+        assertEquals(Step.values().toList(), run(tv, FakePhone()))
+        assertEquals(1, tv.installs)
+        assertTrue("dpm set-device-owner ${Plan.TV_ADMIN}" in tv.log)
+        assertTrue("settings put secure enabled_accessibility_services ${Plan.TV_KEY_FILTER}" in tv.log)
+        assertTrue("settings put secure accessibility_enabled 1" in tv.log)
+        assertEquals("am start -n ${Plan.TV_ACTIVITY}", tv.log.last())
+        assertTrue(dir.listFiles().isNullOrEmpty())   // the downloaded APK is removed
+    }
+
+    @Test fun accountOnTvStopsBeforeDownload() {
+        val phone = FakePhone()
+        fails(FakeTv(accounts = 1), phone, Plan.HAS_ACCOUNT)
+        assertEquals(0, phone.downloads)
+    }
+
+    @Test fun otherOwnerStops() = fails(FakeTv(owner = "com.other"), FakePhone(), Plan.OTHER_OWNER)
+
+    @Test fun badHashPackageOrCertIsRefusedAndNotInstalled() {
+        for (phone in listOf(FakePhone(fileSha = "b".repeat(64)), FakePhone(pkg = "com.evil"), FakePhone(cert = "c".repeat(64)))) {
+            val tv = FakeTv()
+            fails(tv, phone, Plan.BAD_DOWNLOAD)
+            assertEquals(0, tv.installs)
+        }
+    }
+
+    @Test fun dpmRefusalIsExplained() = fails(FakeTv(dpmOut = "Not allowed to set the device owner because there are already some accounts on the device"), FakePhone(), Plan.HAS_ACCOUNT)
+
+    @Test fun rerunOnFinishedTvSkipsInstallAndOwner() {
+        val tv = FakeTv(owner = Plan.TV_PACKAGE, installed = 15, accounts = 1, a11y = Plan.TV_KEY_FILTER)
+        val phone = FakePhone()
+        run(tv, phone)
+        assertEquals(0, phone.downloads)
+        assertEquals(0, tv.installs)
+        assertTrue(tv.log.none { it.startsWith("dpm") })
+    }
+
+    @Test fun olderInstallIsUpdated() {
+        val tv = FakeTv(owner = Plan.TV_PACKAGE, installed = 13)
+        run(tv, FakePhone())
+        assertEquals(1, tv.installs)
+        assertTrue(tv.log.none { it.startsWith("dpm") })
+    }
+}
