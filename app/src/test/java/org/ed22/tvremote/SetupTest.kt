@@ -94,4 +94,68 @@ class SetupTest {
         assertEquals(1, tv.installs)
         assertTrue(tv.log.none { it.startsWith("dpm") })
     }
+
+    // --- Cancel ---
+
+    @Test fun cancelBeforeStartThrowsCancelledAndTouchesNothing() {
+        val tv = FakeTv(); val job = Job(); job.cancel()
+        try { Setup({ tv }, FakePhone(), "https://x.test/update.json", dir).run(job) {}; fail("expected Cancelled") } catch (_: Cancelled) {}
+        assertEquals(0, tv.installs)
+        assertTrue(tv.log.none { it.startsWith("dpm") })
+    }
+
+    @Test fun cancelBetweenStepsStopsTheRest() {
+        val tv = FakeTv(); val job = Job()
+        try { Setup({ tv }, FakePhone(), "https://x.test/update.json", dir).run(job) { if (it == Step.DOWNLOAD) job.cancel() }; fail("expected Cancelled") } catch (_: Cancelled) {}
+        assertEquals(0, tv.installs)
+        assertTrue(tv.log.none { it.startsWith("dpm") })
+    }
+
+    @Test fun cancelWhileBlockedClosesTvAndPhoneAndIsNotAnError() {
+        val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val aborted = java.util.concurrent.atomic.AtomicBoolean(false)
+        val started = java.util.concurrent.CountDownLatch(1)
+        val tv = object : Tv {
+            override fun shell(command: String): String { started.countDown(); while (!closed.get()) Thread.sleep(5); throw java.io.IOException("closed") }
+            override fun install(apk: File) = "Success"
+            override fun close() { closed.set(true) }
+        }
+        val phone = object : Phone {
+            override fun fetchText(url: String) = manifest
+            override fun download(url: String, to: File) = sha
+            override fun apkInfo(apk: File): Pair<String, List<String>>? = null
+            override fun abort() { aborted.set(true) }
+        }
+        val job = Job(); var result: Throwable? = null
+        val t = Thread { try { Setup({ tv }, phone, "https://x.test/update.json", dir).run(job) {} } catch (e: Throwable) { result = e } }
+        t.start(); assertTrue(started.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        job.cancel(); t.join(2000)
+        assertTrue(!t.isAlive); assertTrue(result is Cancelled); assertTrue(closed.get()); assertTrue(aborted.get())
+    }
+
+    // --- Remote ---
+
+    @Test fun remoteSendsKeyCodesAndKeepsOneConnection() {
+        val tv = FakeTv(); var opened = 0
+        val link = RemoteLink { _, _ -> opened++; tv }
+        assertEquals(null, link.sendNow("1.2.3.4", 5555, Key.OK))
+        assertEquals(null, link.sendNow("1.2.3.4", 5555, Key.VOL_UP))
+        assertEquals(listOf("input keyevent 23", "input keyevent 24"), tv.log)
+        assertEquals(1, opened)
+        link.sendNow("1.2.3.5", 5555, Key.HOME)          // another TV: a new connection
+        assertEquals(2, opened)
+    }
+
+    @Test fun remoteReconnectsOnceThenExplains() {
+        var calls = 0
+        val bad = object : Tv { override fun shell(command: String): String { throw java.net.ConnectException("x") }; override fun install(apk: File) = ""; override fun close() {} }
+        val link = RemoteLink { _, _ -> calls++; bad }
+        val msg = link.sendNow("1.2.3.4", 5555, Key.UP)
+        assertTrue(msg!!.contains("Can't reach a TV at 1.2.3.4"))
+        assertEquals(2, calls)
+    }
+
+    @Test fun keyCodesAreTheAndroidOnes() {
+        assertEquals(listOf(19, 20, 21, 22, 23, 4, 3, 24, 25, 164, 26), Key.values().map { it.code })
+    }
 }

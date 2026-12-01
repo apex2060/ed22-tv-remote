@@ -21,6 +21,18 @@ didn't allow, bad download, install errors).
 
 Not built yet: a Remote tab (D-pad / keys over adb).
 
+## What it looks like (0.2)
+- **Starts on a remote:** D-pad, OK, Back, Home, Vol −/Mute/Vol +, Power, sent as adb key events to the saved TV
+  (the address saved by the last successful setup). One adb connection is kept and made again if it drops. No TV saved:
+  "No TV yet" and a Setup button.
+- **[Setup]** (bottom of the remote) asks for the **parent PIN** first. The PIN is chosen the first time (4 to 8 digits, typed twice),
+  kept as a salted PBKDF2 hash in this app's private storage, with the same lockout as Little Explorer (5 wrong = 1 min, then 2, 4, 8, max 15).
+  Little Explorer's own PIN can't be reused: it is a hash in that app's private storage and its bridge has no "check this PIN" call.
+  Forgot it: clear this app's data (Settings → Apps → TV Remote → Storage).
+- **Cancel / Back on every setup screen.** While setting up, Cancel (or the Back key) closes the adb connection and the download at once and
+  returns to the Find screen. Every step can be run again.
+- Colors are Messages' Ed22 tokens (blue-to-brown fade, cream, gold, navy text, #0B5FFF accent).
+
 ## Install and update (same pattern as 22 Web and Messages)
 - Repo is public: `apex2060/ed22-tv-remote`. Every push to `main` runs **Build APK** (`.github/workflows/build.yml`): unit tests, lint,
   a release APK signed with the repo secrets `ED22_KEYSTORE_B64`, `ED22_KEYSTORE_PASSWORD`, `ED22_KEY_ALIAS`, `ED22_KEY_PASSWORD`,

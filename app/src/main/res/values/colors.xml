@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="brand">#1E5AA8</color>
-    <color name="ink">#1B1B1F</color>
-    <color name="muted">#5F6368</color>
+    <!-- Ed22 look, same tokens as Messages (A Phone's chrome): blue-to-brown fade, cream, gold, navy text, blue accent. -->
+    <color name="chrome_blue">#6CC8FD</color>
+    <color name="chrome_cream">#FDF8F0</color>
+    <color name="chrome_gold">#FDD496</color>
+    <color name="on_chrome">#0A2A4A</color>
+    <color name="on_chrome_muted">#1A4468</color>
+    <color name="accent">#0B5FFF</color>
+    <color name="fade_brown">#C49A6C</color>
+    <color name="brand">#0B5FFF</color>
 </resources>

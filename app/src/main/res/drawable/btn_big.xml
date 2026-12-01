@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_enabled="false"><shape><corners android:radius="14dp" /><solid android:color="#9EB4D3" /></shape></item>
-    <item android:state_pressed="true"><shape><corners android:radius="14dp" /><solid android:color="#16467F" /></shape></item>
-    <item><shape><corners android:radius="14dp" /><solid android:color="@color/brand" /></shape></item>
+    <item android:state_enabled="false"><shape><corners android:radius="14dp" /><solid android:color="#9DB8E8" /></shape></item>
+    <item android:state_pressed="true"><shape><corners android:radius="14dp" /><solid android:color="#0847C2" /></shape></item>
+    <item><shape><corners android:radius="14dp" /><solid android:color="@color/accent" /></shape></item>
 </selector>
