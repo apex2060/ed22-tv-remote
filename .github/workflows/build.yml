@@ -62,6 +62,11 @@ jobs:
           TVREMOTE_KEY_PASSWORD: ${{ secrets.TVREMOTE_KEY_PASSWORD }}
         run: |
           ./gradlew --no-daemon :app:assembleRelease
+          cert=""
+          if [ "$TVREMOTE_SIGNED" = "true" ]; then
+            cert=$(keytool -list -v -keystore "$TVREMOTE_KEYSTORE" -storepass:env TVREMOTE_KEYSTORE_PASSWORD 2>/dev/null \
+              | sed -n 's/^[[:space:]]*SHA256: //p' | head -1 | tr -d ':' | tr 'A-F' 'a-f')
+          fi
           rm -f "$RUNNER_TEMP/release.jks"
           mkdir -p public
           apk="ed22-tv-remote-$TVREMOTE_VERSION_CODE.apk"
@@ -70,7 +75,6 @@ jobs:
           sha=$(sha256sum "public/$apk" | cut -d' ' -f1)
           echo "$sha  $apk" > "public/$apk.sha256"
           echo "$sha  ed22-tv-remote.apk" > public/ed22-tv-remote.apk.sha256
-          cert=$("$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -1)/apksigner verify --print-certs "public/$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
           url="https://github.com/$RELEASES_REPO/releases/download/build-$TVREMOTE_VERSION_CODE/$apk"
           jq -n --argjson code "$TVREMOTE_VERSION_CODE" --arg name "$TVREMOTE_VERSION_NAME" --arg url "$url" --arg sha "$sha" --arg cert "$cert" \
             --arg pkg "org.ed22.tvremote" '{package: $pkg, versionCode: $code, versionName: $name, url: $url, sha256: $sha, certSha256: $cert}' > public/update.json
