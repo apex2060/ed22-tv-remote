@@ -1,39 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
-     width="1024" height="1024" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <title>Ed22 TV Remote app icon</title>
   <defs>
     <linearGradient id="strokeGrad" gradientUnits="userSpaceOnUse"
-                    x1="122.00" y1="197.50" x2="902.00" y2="826.50">
+                    x1="297.00" y1="152.00" x2="727.00" y2="872.00">
       <stop offset="0%" stop-color="#66B5D9"/>
       <stop offset="32%" stop-color="#66B5D9"/>
       <stop offset="78%" stop-color="#FAC891"/>
       <stop offset="100%" stop-color="#FECE8B"/>
     </linearGradient>
   </defs>
-  <!-- TV -->
-  <rect x="122.00" y="197.50" width="700.00" height="545.00" rx="84.00" ry="84.00" fill="#FFFFFF"/>
-  <rect x="145.68" y="221.18" width="652.64" height="497.64" rx="60.32" ry="60.32"
-        fill="none" stroke="url(#strokeGrad)" stroke-width="47.36"
+  <rect x="297.00" y="152.00" width="430.00" height="720.00" rx="92.00" ry="92.00" fill="#FFFFFF"/>
+  <rect x="324.00" y="179.00" width="376.00" height="666.00" rx="65.00" ry="65.00"
+        fill="none" stroke="url(#strokeGrad)" stroke-width="54.00"
         stroke-linejoin="round" stroke-linecap="round"/>
-  <!-- Stand -->
-  <rect x="444.00" y="725.92" width="56.00" height="41.10" rx="8.00" ry="8.00"
-        fill="url(#strokeGrad)"/>
-  <rect x="357.00" y="757.92" width="230.00" height="48.00" rx="24.00" ry="24.00"
-        fill="url(#strokeGrad)"/>
-  <!-- Remote -->
-  <rect x="750.00" y="558.50" width="152.00" height="268.00" rx="38.00" ry="38.00" fill="#FFFFFF"/>
-  <rect x="768.00" y="576.50" width="116.00" height="232.00" rx="20.00" ry="20.00"
-        fill="none" stroke="url(#strokeGrad)" stroke-width="36.00"
-        stroke-linejoin="round" stroke-linecap="round"/>
-  <circle cx="826.00" cy="630.50" r="20.00" fill="#66B5D9"/>
-    <circle cx="826.00" cy="675.50" r="9.00" fill="#66B5D9"/>
-    <circle cx="826.00" cy="709.50" r="9.00" fill="#66B5D9"/>
-    <circle cx="826.00" cy="743.50" r="9.00" fill="#66B5D9"/>
-  <!-- Heart mark (family glyph) is composited from heart.png, centered in the TV screen. -->
-  <image xlink:href="heart.png" preserveAspectRatio="xMidYMid meet"
-         x="229.89"
-         y="289.89"
-         width="484.22"
-         height="360.22"/>
+  <circle cx="512.00" cy="367.04" r="88.00" fill="#66B5D9"/>
+  <circle cx="512.00" cy="517.04" r="26.00" fill="#66B5D9"/>
+  <circle cx="512.00" cy="605.04" r="26.00" fill="#66B5D9"/>
+  <circle cx="512.00" cy="693.04" r="26.00" fill="#66B5D9"/>
 </svg>
