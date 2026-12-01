@@ -17,33 +17,161 @@ import android.widget.TextView
 import java.io.File
 import kotlin.concurrent.thread
 
-/** One screen at a time: what to do on the TV -> find the TV -> set it up -> done (or a plain error with Try again). */
+/**
+ * One screen at a time. Starts on the remote. Setup (behind the parent PIN): what to do on the TV -> find the TV ->
+ * set it up -> done. Every setup screen has a Back or Cancel that stops what is running and goes back.
+ */
 class MainActivity : Activity() {
 
     private lateinit var page: LinearLayout
     private val prefs by lazy { getSharedPreferences("tvremote", MODE_PRIVATE) }
-    private var busy = false
+    private val pin by lazy { PinStore(getSharedPreferences("tvremote_pin", MODE_PRIVATE)) }
+    private val link by lazy { RemoteLink { host, port -> DadbTv(host, port, File(filesDir, "adb")) } }
+    private var job: Job? = null      // the setup that is running, if any
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(28), dp(24), dp(32))
+            setPadding(dp(24), dp(20), dp(24), dp(28))
         }
         setContentView(ScrollView(this).apply { isFillViewport = true; addView(page) })
-        showIntro()
+        showRemote()
+    }
+
+    override fun onDestroy() {
+        job?.cancel()
+        link.close()
+        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        when {
-            busy -> Unit                                   // setup running: stay
-            page.tag == "intro" -> super.onBackPressed()
-            else -> showIntro()
+        when (page.tag) {
+            "remote" -> super.onBackPressed()
+            "work" -> cancelSetup()
+            "find" -> showIntro()
+            else -> showRemote()
         }
     }
 
-    // --- Screens ---
+    // --- The TV we know ---
+
+    private fun savedTv(): Pair<String, Int>? = Plan.parseAddress(prefs.getString("last", "") ?: "")
+
+    // --- Remote ---
+
+    private fun showRemote() {
+        start("remote")
+        title("TV Remote")
+        val tv = savedTv()
+        if (tv == null) {
+            body("No TV yet.", top = 8)
+            body("Tap Setup to connect your first TV.", muted = true)
+            gap(1f)
+        } else {
+            val status = body("TV at ${tv.first}", muted = true)
+            val press = { key: Key ->
+                link.send(tv.first, tv.second, key) { err ->
+                    runOnUiThread {
+                        if (page.tag == "remote") {
+                            status.text = err ?: "TV at ${tv.first}"
+                            status.setTextColor(getColor(if (err == null) R.color.on_chrome_muted else R.color.on_chrome))
+                        }
+                    }
+                }
+            }
+            val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            page.addView(pad, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(8) })
+            pad.row(null, Key.UP, null, press)
+            pad.row(Key.LEFT, Key.OK, Key.RIGHT, press)
+            pad.row(null, Key.DOWN, null, press)
+            pad.row(Key.BACK, null, Key.HOME, press)
+            pad.row(Key.VOL_DOWN, Key.MUTE, Key.VOL_UP, press)
+            pad.row(null, Key.POWER, null, press)
+        }
+        lightButton("Setup") { askPin() }
+    }
+
+    private val labels = mapOf(Key.UP to "▲", Key.DOWN to "▼", Key.LEFT to "◀", Key.RIGHT to "▶", Key.OK to "OK", Key.BACK to "Back",
+        Key.HOME to "Home", Key.VOL_UP to "Vol +", Key.VOL_DOWN to "Vol −", Key.MUTE to "Mute", Key.POWER to "Power")
+
+    private fun LinearLayout.row(a: Key?, b: Key?, c: Key?, press: (Key) -> Unit) {
+        val r = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER }
+        for (k in listOf(a, b, c)) {
+            if (k == null) {
+                r.addView(View(this@MainActivity), LinearLayout.LayoutParams(0, dp(60), 1f).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) })
+            } else {
+                val big = k == Key.OK
+                val btn = Button(this@MainActivity).apply {
+                    text = labels.getValue(k)
+                    textSize = if (k in setOf(Key.UP, Key.DOWN, Key.LEFT, Key.RIGHT)) 24f else 19f
+                    isAllCaps = false
+                    stateListAnimator = null
+                    setBackgroundResource(if (big) R.drawable.btn_big else R.drawable.btn_light)
+                    setTextColor(getColor(if (big) android.R.color.white else R.color.on_chrome))
+                    setOnClickListener { press(k) }
+                }
+                r.addView(btn, LinearLayout.LayoutParams(0, dp(60), 1f).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) })
+            }
+        }
+        addView(r, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
+    // --- Parent PIN (opens Setup) ---
+
+    private fun askPin() {
+        if (!pin.hasPin()) return showNewPin()
+        start("pin")
+        title("Parent PIN")
+        body("Type the parent PIN to open Setup.", muted = true)
+        val field = pinField()
+        val msg = body("", top = 8)
+        val go = {
+            when (pin.verify(field.text.toString())) {
+                Pin.Check.OK -> { hideKeyboard(); showIntro() }
+                Pin.Check.LOCKED -> { field.setText(""); msg.text = "Too many tries. Wait ${(pin.lockedForMs() + 59_999) / 60_000} min and try again." }
+                Pin.Check.WRONG -> { field.setText(""); msg.text = "That PIN isn't right." }
+            }
+        }
+        field.setOnEditorActionListener { _, _, _ -> go(); true }
+        bigButton("OK") { go() }
+        lightButton("Back") { hideKeyboard(); showRemote() }
+    }
+
+    private fun showNewPin() {
+        start("pin")
+        title("Choose a parent PIN")
+        body("4 to 8 numbers. You'll need it to open Setup, so children can't change the TV.", muted = true)
+        val a = pinField()
+        val b = pinField().apply { hint = "Type it again" }
+        val msg = body("", top = 8)
+        bigButton("Save PIN") {
+            val x = a.text.toString()
+            when {
+                !Pin.REGEX.matches(x) -> msg.text = "The PIN must be 4 to 8 numbers."
+                x != b.text.toString() -> msg.text = "The two PINs don't match."
+                else -> { pin.set(x); hideKeyboard(); showIntro() }
+            }
+        }
+        lightButton("Back") { hideKeyboard(); showRemote() }
+    }
+
+    private fun pinField() = EditText(this).apply {
+        hint = "PIN"
+        textSize = 24f
+        setTextColor(getColor(R.color.on_chrome))
+        inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        imeOptions = EditorInfo.IME_ACTION_DONE
+        isSingleLine = true
+        page.addView(this)
+    }
+
+    private fun hideKeyboard() {
+        currentFocus?.let { getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0) }
+    }
+
+    // --- Setup screens ---
 
     private fun showIntro() {
         start("intro")
@@ -55,6 +183,7 @@ class MainActivity : Activity() {
         stepRow(R.drawable.pic_toggle, "4", "Go back to System → Developer options and turn on \"USB debugging\".")
         stepRow(R.drawable.pic_wifi, "5", "Make sure the TV is on the same Wi-Fi as this device.")
         bigButton("Next") { showFind() }
+        lightButton("Back") { showRemote() }
     }
 
     private fun showFind(found: List<String>? = null) {
@@ -81,6 +210,7 @@ class MainActivity : Activity() {
         val field = EditText(this).apply {
             hint = "like 192.168.1.54"
             textSize = 22f
+            setTextColor(getColor(R.color.on_chrome))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_ACTION_GO
             setText(prefs.getString("last", ""))
@@ -93,14 +223,12 @@ class MainActivity : Activity() {
         }
         field.setOnEditorActionListener { _, _, _ -> go(); true }
         bigButton("Connect") { go() }
-        lightButton("Back") { showIntro() }
+        lightButton("Back") { hideKeyboard(); showIntro() }
     }
 
     private fun connect(host: String, port: Int) {
-        currentFocus?.let { getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0) }
-        prefs.edit().putString("last", if (port == Plan.ADB_PORT) host else "$host:$port").apply()
+        hideKeyboard()
         start("work")
-        busy = true
         title("Setting up the TV")
         val note = body("Look at the TV. If it asks \"Allow USB debugging?\", tick \"Always allow\" and choose Allow.").apply {
             setBackgroundResource(R.drawable.card)
@@ -108,6 +236,9 @@ class MainActivity : Activity() {
         }
         val rows = Step.values().associateWith { body("○  ${it.label}", muted = true, top = 14) }
         var current: Step? = null
+        gap(1f)
+        lightButton("Cancel") { cancelSetup() }
+        val mine = Job().also { job = it }
         val setup = Setup(
             tv = { DadbTv(host, port, File(filesDir, "adb")) },
             phone = AndroidPhone(this),
@@ -116,8 +247,9 @@ class MainActivity : Activity() {
         )
         thread {
             val result = runCatching {
-                setup.run { step ->
+                setup.run(mine) { step ->
                     runOnUiThread {   // all marks happen on the UI thread, in order
+                        if (job !== mine) return@runOnUiThread
                         current?.let { mark(rows.getValue(it), "✓", it.label, false) }
                         mark(rows.getValue(step), "▶", step.label, true)
                         current = step
@@ -126,13 +258,21 @@ class MainActivity : Activity() {
                 }
             }
             runOnUiThread {
-                busy = false
+                if (job !== mine) return@runOnUiThread       // cancelled: the screen has already moved on
+                job = null
                 result.fold(
-                    onSuccess = { showDone() },
+                    onSuccess = { prefs.edit().putString("last", if (port == Plan.ADB_PORT) host else "$host:$port").apply(); showDone() },
                     onFailure = { showError(Errors.explain(it, host)) { connect(host, port) } },
                 )
             }
         }
+    }
+
+    /** Stops the setup that is running (closes the adb connection and the download) and goes back to the find screen. */
+    private fun cancelSetup() {
+        job?.cancel()
+        job = null
+        showFind()
     }
 
     private fun showDone() {
@@ -141,7 +281,9 @@ class MainActivity : Activity() {
         title("Done!")
         body("The TV now shows a code.")
         body("On ed22.org go to Real Things → TVs → Add a TV, and type that code.", top = 12)
-        bigButton("Set up another TV") { showIntro() }
+        gap(1f)
+        bigButton("Open the remote") { showRemote() }
+        lightButton("Set up another TV") { showIntro() }
     }
 
     private fun showError(message: String, retry: (() -> Unit)?) {
@@ -159,6 +301,8 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    private fun gap(weight: Float) = page.addView(View(this), LinearLayout.LayoutParams(0, 0, weight))
+
     private fun title(text: String) = TextView(this).apply {
         this.text = text
         setTextAppearance(R.style.Title)
@@ -169,13 +313,13 @@ class MainActivity : Activity() {
     private fun body(text: String, muted: Boolean = false, top: Int = 0) = TextView(this).apply {
         this.text = text
         setTextAppearance(R.style.Body)
-        if (muted) setTextColor(getColor(R.color.muted))
+        if (muted) setTextColor(getColor(R.color.on_chrome_muted))
         page.addView(this, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) })
     }
 
     private fun mark(row: TextView, sign: String, label: String, active: Boolean) {
         row.text = "$sign  $label"
-        row.setTextColor(getColor(if (active) R.color.brand else R.color.ink))
+        row.setTextColor(getColor(if (active) R.color.accent else R.color.on_chrome))
         row.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
     }
 
@@ -186,7 +330,7 @@ class MainActivity : Activity() {
             this.text = number
             textSize = 26f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(getColor(R.color.brand))
+            setTextColor(getColor(R.color.accent))
             gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(dp(44), LinearLayout.LayoutParams.WRAP_CONTENT))
         row.addView(TextView(this).apply { this.text = text; setTextAppearance(R.style.Body) },
@@ -194,10 +338,10 @@ class MainActivity : Activity() {
         page.addView(row)
     }
 
-    private fun bigButton(text: String, onClick: () -> Unit) = button(R.style.BigButton, R.drawable.btn_big, android.R.color.white, text, onClick)
-    private fun lightButton(text: String, onClick: () -> Unit) = button(R.style.LightButton, R.drawable.btn_light, R.color.brand, text, onClick)
+    private fun bigButton(text: String, onClick: () -> Unit) = button(R.drawable.btn_big, android.R.color.white, text, onClick)
+    private fun lightButton(text: String, onClick: () -> Unit) = button(R.drawable.btn_light, R.color.on_chrome, text, onClick)
 
-    private fun button(style: Int, bg: Int, color: Int, text: String, onClick: () -> Unit) = Button(this, null, 0, style).apply {
+    private fun button(bg: Int, color: Int, text: String, onClick: () -> Unit) = Button(this).apply {
         this.text = text
         setBackgroundResource(bg)
         setTextColor(getColor(color))

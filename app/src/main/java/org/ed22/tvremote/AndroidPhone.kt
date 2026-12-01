@@ -11,12 +11,16 @@ import java.security.MessageDigest
 /** Downloads over https only (Android doesn't follow an https -> http redirect) and reads an APK's package and signer. */
 class AndroidPhone(private val ctx: Context) : Phone {
 
+    @Volatile private var conn: HttpURLConnection? = null
+    override fun abort() { conn?.disconnect() }
+
     private fun open(url: String): HttpURLConnection {
         if (!Plan.isSafeUrl(url)) throw Problem(Plan.BAD_DOWNLOAD)
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 15_000
         c.readTimeout = 30_000
         c.instanceFollowRedirects = true
+        conn = c
         if (c.responseCode !in 200..299 || c.url.protocol != "https") {
             c.disconnect()
             throw Problem("Couldn't download the Ed22 TV app (error ${c.responseCode}). Check the internet and tap Try again.")
