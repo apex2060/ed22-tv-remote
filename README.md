@@ -21,23 +21,25 @@ didn't allow, bad download, install errors).
 
 Not built yet: a Remote tab (D-pad / keys over adb).
 
-## Install
-Public link (latest): https://github.com/apex2060/ed22-tv-remote-releases/releases/latest/download/ed22-tv-remote.apk
-(`update.json` next to it has `package`, `versionCode`, `url`, `sha256`, `certSha256`).
-
-**Little Explorer tablets** (Device Owner): use the kiosk's normal app install (ed22-kiosk README, "Installing other apps"):
-from an ed22.org page `kiosk.install(url, {sha256, package: 'org.ed22.tvremote', versionCode, certSha256})`, or the remote
-`policy.command {id, type: 'installApp', url, sha256, package, versionCode, certSha256}`. Then allow `org.ed22.tvremote`
-for the child/parent in /me (policy.allowedApps) like any other app. Any other Android phone can open the link and install it
-(allow "install unknown apps" for the browser).
+## Install and update (same pattern as 22 Web and Messages)
+- Repo is public: `apex2060/ed22-tv-remote`. Every push to `main` runs **Build APK** (`.github/workflows/build.yml`): unit tests, lint,
+  a release APK signed with the repo secrets `ED22_KEYSTORE_B64`, `ED22_KEYSTORE_PASSWORD`, `ED22_KEY_ALIAS`, `ED22_KEY_PASSWORD`,
+  and a GitHub Release `build-<versionCode>` (versionCode = run number, versionName = `tvremote.versionBase` + `.` + run number)
+  with `ed22-tv-remote.apk` (fixed name), `ed22-tv-remote-<n>.apk`, a `.sha256` for each and `update.json`
+  (`{package, versionCode, versionName, url, sha256}`). No signing secret = debug-signed and not published.
+- **Install link (latest):** https://github.com/apex2060/ed22-tv-remote/releases/latest/download/ed22-tv-remote.apk
+  (manifest: https://github.com/apex2060/ed22-tv-remote/releases/latest/download/update.json). Any Android phone: open the link,
+  allow "install unknown apps" for the browser once.
+- **Little Explorer tablets:** the app list is the public Firestore doc `content/apps` (`apps[]` = `{package, label, versionName,
+  versionCode, url, sha256, updatedOn}`; no `selfUpdates`, no `itemId`: it has no library page). /me -> Devices shows an
+  Install / Update button per device; the parent's tap sends `policy.command {type:'installApp', url, sha256, package, versionCode}`
+  and the kiosk installs it silently (kiosk README, "Installing other apps"). After each release the entry is updated by hand
+  (Grok Bot, with the build's sha256 checked); CI never writes to Firestore. Then the parent allows `org.ed22.tvremote` for a child
+  in /me like any other app.
+- No in-app self-update (22 Web and Messages have none; the tablet's Update button does it).
 
 ## Build
-- Release signing: secrets `TVREMOTE_KEYSTORE_B64`, `TVREMOTE_KEYSTORE_PASSWORD`, `TVREMOTE_KEY_ALIAS`, `TVREMOTE_KEY_PASSWORD`
-  (backup of the keystore is on Grok Bot's box, never in the repo). Cert SHA-256
-  `73:10:57:FB:90:A1:B6:8F:D1:A5:9E:3A:D2:85:1D:59:D1:C8:BF:88:02:60:2D:40:37:0C:CC:A4:3E:A3:47:37`.
-- Push to main -> release `build-N` (versionName `0.1.N`) here; copied to the public repo by CI if `TVREMOTE_RELEASES_TOKEN`
-  is set, otherwise by `tools/publish-public.sh N`.
-- `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` (JDK 17).
+- `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` (JDK 17). Keystore backup is on Grok Bot's box, never in the repo.
 
 ## Notes / limits
 - Device Owner can only be set on a TV with no accounts: new TV or factory reset, "Set up basic TV", no Google sign-in.

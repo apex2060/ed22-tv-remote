@@ -1,9 +1,8 @@
 name: Build APK
 
-# Every push to main builds a release-signed APK and publishes GitHub Release build-<versionCode> here (private) with the APK,
-# its .sha256 and update.json. Pull requests build and test the same way and upload the APK as an artifact only.
-# Public copy (install link for tablets/phones): apex2060/ed22-tv-remote-releases. CI copies it there only if the secret
-# TVREMOTE_RELEASES_TOKEN (fine-grained PAT, contents write on that repo only) is set; otherwise tools/publish-public.sh does it.
+# Every push to main builds a release-signed APK and publishes it as a GitHub Release
+# (tag build-<versionCode>) with the APK, its .sha256 and update.json. Mirrors 22 Web / Messages / ed22-kiosk workflows.
+# This repo is public, so the release links work without a token.
 
 on:
   push:
@@ -15,8 +14,7 @@ permissions:
   contents: write
 
 env:
-  RELEASES_REPO: apex2060/ed22-tv-remote-releases
-  HAS_RELEASES_TOKEN: ${{ secrets.TVREMOTE_RELEASES_TOKEN != '' }}
+  VERSION_CODE_OFFSET: 0
 
 jobs:
   build:
@@ -33,75 +31,66 @@ jobs:
 
       - name: Version
         run: |
-          code=$GITHUB_RUN_NUMBER
+          code=$((GITHUB_RUN_NUMBER + VERSION_CODE_OFFSET))
           base=$(grep '^tvremote.versionBase=' gradle.properties | cut -d= -f2)
           echo "TVREMOTE_VERSION_CODE=$code" >> "$GITHUB_ENV"
           echo "TVREMOTE_VERSION_NAME=$base.$code" >> "$GITHUB_ENV"
 
       - name: Restore signing key
         env:
-          KS: ${{ secrets.TVREMOTE_KEYSTORE_B64 }}
+          KS: ${{ secrets.ED22_KEYSTORE_B64 }}
         run: |
           if [ -n "$KS" ]; then
             echo "$KS" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "TVREMOTE_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "ED22_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
             echo "TVREMOTE_SIGNED=true" >> "$GITHUB_ENV"
           else
-            echo "::warning::TVREMOTE_KEYSTORE_B64 is not set, so this APK is debug-signed and will not be published."
+            echo "::warning::ED22_KEYSTORE_B64 is not set, so this APK is debug-signed and will not be published."
           fi
 
-      - name: Unit tests and lint
+      - name: Unit tests
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug
 
       - name: Build
         env:
-          TVREMOTE_KEYSTORE_PASSWORD: ${{ secrets.TVREMOTE_KEYSTORE_PASSWORD }}
-          TVREMOTE_KEY_ALIAS: ${{ secrets.TVREMOTE_KEY_ALIAS }}
-          TVREMOTE_KEY_PASSWORD: ${{ secrets.TVREMOTE_KEY_PASSWORD }}
+          ED22_KEYSTORE_PASSWORD: ${{ secrets.ED22_KEYSTORE_PASSWORD }}
+          ED22_KEY_ALIAS: ${{ secrets.ED22_KEY_ALIAS }}
+          ED22_KEY_PASSWORD: ${{ secrets.ED22_KEY_PASSWORD }}
         run: |
           ./gradlew --no-daemon :app:assembleRelease
-          cert=""
-          if [ "$TVREMOTE_SIGNED" = "true" ]; then
-            cert=$(keytool -list -v -keystore "$TVREMOTE_KEYSTORE" -storepass:env TVREMOTE_KEYSTORE_PASSWORD 2>/dev/null \
-              | sed -n 's/^[[:space:]]*SHA256: //p' | head -1 | tr -d ':' | tr 'A-F' 'a-f')
-          fi
           rm -f "$RUNNER_TEMP/release.jks"
           mkdir -p public
           apk="ed22-tv-remote-$TVREMOTE_VERSION_CODE.apk"
           cp app/build/outputs/apk/release/app-release.apk "public/$apk"
-          cp "public/$apk" public/ed22-tv-remote.apk
+          cp "public/$apk" ed22-tv-remote.apk
           sha=$(sha256sum "public/$apk" | cut -d' ' -f1)
           echo "$sha  $apk" > "public/$apk.sha256"
-          echo "$sha  ed22-tv-remote.apk" > public/ed22-tv-remote.apk.sha256
-          url="https://github.com/$RELEASES_REPO/releases/download/build-$TVREMOTE_VERSION_CODE/$apk"
-          jq -n --argjson code "$TVREMOTE_VERSION_CODE" --arg name "$TVREMOTE_VERSION_NAME" --arg url "$url" --arg sha "$sha" --arg cert "$cert" \
-            --arg pkg "org.ed22.tvremote" '{package: $pkg, versionCode: $code, versionName: $name, url: $url, sha256: $sha, certSha256: $cert}' > public/update.json
+          echo "$sha  ed22-tv-remote.apk" > ed22-tv-remote.apk.sha256
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/build-$TVREMOTE_VERSION_CODE/$apk"
+          jq -n --argjson code "$TVREMOTE_VERSION_CODE" --arg name "$TVREMOTE_VERSION_NAME" --arg url "$url" --arg sha "$sha" \
+            --arg pkg "org.ed22.tvremote" '{package: $pkg, versionCode: $code, versionName: $name, url: $url, sha256: $sha}' > public/update.json
           cat public/update.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: ed22-tv-remote-apk
-          path: public/
+          path: |
+            ed22-tv-remote.apk
+            public/
 
       - name: Publish release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.TVREMOTE_SIGNED == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ env.TVREMOTE_VERSION_CODE }}
-          name: TV Remote ${{ env.TVREMOTE_VERSION_NAME }}
+          name: TV Remote for Android ${{ env.TVREMOTE_VERSION_NAME }}
           target_commitish: ${{ github.sha }}
           make_latest: 'true'
-          files: public/*
-
-      - name: Publish to public releases repo (latest)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.TVREMOTE_SIGNED == 'true' && env.HAS_RELEASES_TOKEN == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          repository: ${{ env.RELEASES_REPO }}
-          token: ${{ secrets.TVREMOTE_RELEASES_TOKEN }}
-          tag_name: build-${{ env.TVREMOTE_VERSION_CODE }}
-          name: TV Remote ${{ env.TVREMOTE_VERSION_NAME }}
-          make_latest: 'true'
-          files: public/*
+          files: |
+            ed22-tv-remote.apk
+            ed22-tv-remote.apk.sha256
+            public/ed22-tv-remote-${{ env.TVREMOTE_VERSION_CODE }}.apk
+            public/ed22-tv-remote-${{ env.TVREMOTE_VERSION_CODE }}.apk.sha256
+            public/update.json

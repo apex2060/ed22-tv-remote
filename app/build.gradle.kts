@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Release signing from env (CI secrets TVREMOTE_KEYSTORE_B64 / _PASSWORD / TVREMOTE_KEY_ALIAS / TVREMOTE_KEY_PASSWORD). Never printed.
+// Release signing from env (CI secrets ED22_KEYSTORE_B64 / ED22_KEYSTORE_PASSWORD / ED22_KEY_ALIAS / ED22_KEY_PASSWORD, same names as 22 Web and Messages). Never printed.
 fun env(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
 
 android {
@@ -22,13 +22,13 @@ android {
     }
 
     signingConfigs {
-        val store = env("TVREMOTE_KEYSTORE")
+        val store = env("ED22_KEYSTORE")
         if (store != null) {
             create("release") {
                 storeFile = file(store)
-                storePassword = env("TVREMOTE_KEYSTORE_PASSWORD")
-                keyAlias = env("TVREMOTE_KEY_ALIAS")
-                keyPassword = env("TVREMOTE_KEY_PASSWORD")
+                storePassword = env("ED22_KEYSTORE_PASSWORD")
+                keyAlias = env("ED22_KEY_ALIAS")
+                keyPassword = env("ED22_KEY_PASSWORD")
             }
         }
     }
