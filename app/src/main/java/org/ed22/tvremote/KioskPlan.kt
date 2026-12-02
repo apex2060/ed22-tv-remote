@@ -17,7 +17,9 @@ object KioskPlan {
         object Ok : Answer()
         object Wrong : Answer()
         data class Locked(val ms: Long) : Answer()
-        /** Little Explorer has no parent PIN yet, or isn't there / isn't ours / didn't answer: use this app's own PIN. */
+        /** Little Explorer has a parent PIN but couldn't check it right now (offline): try again, don't fall back. */
+        object Unavailable : Answer()
+        /** Nothing to check against (Little Explorer has no parent signed in / no profile PIN) or it isn't there / isn't ours / didn't answer: use this app's own PIN. */
         object Fallback : Answer()
     }
 
@@ -30,6 +32,7 @@ object KioskPlan {
         "ok" -> Answer.Ok
         "wrong" -> Answer.Wrong
         "locked" -> Answer.Locked(lockedForMs.coerceAtLeast(0))
+        "error" -> Answer.Unavailable
         else -> Answer.Fallback   // "no_pin", null, an old Little Explorer without the method, anything unexpected
     }
 }
