@@ -1,0 +1,46 @@
+package org.ed22.tvremote
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import java.security.MessageDigest
+
+/**
+ * The link to Little Explorer, which already knows the parent PIN. Setup asks it "is this the parent PIN?" over its generic
+ * app bridge (`content://org.ed22.kiosk.apps`, ContentProvider.call(), method `verifyParentPin`) and gets back only
+ * ok / wrong / locked / no_pin: the PIN is never sent back, stored, or logged here. Before every call this app checks that
+ * the provider belongs to org.ed22.kiosk and that app is signed with the Little Explorer release certificate; Little
+ * Explorer checks this app's signing key the same way. Call off the main thread.
+ */
+object KioskLink {
+    private val uri = Uri.parse("content://${KioskPlan.AUTHORITY}")
+
+    /** SHA-256 of each signing certificate of [pkg] (lowercase hex), empty when not installed. */
+    fun certs(ctx: Context, pkg: String): Set<String> = try {
+        val pm = ctx.packageManager
+        val sigs = if (Build.VERSION.SDK_INT >= 28) {
+            val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
+            if (info == null) emptyArray() else if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION") pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES).signatures
+        }
+        sigs.orEmpty().map { s -> MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) } }.toSet()
+    } catch (e: Exception) { emptySet() }
+
+    /** The bridge is there and is really Little Explorer. */
+    fun verified(ctx: Context): Boolean {
+        val info = try { ctx.packageManager.resolveContentProvider(KioskPlan.AUTHORITY, 0) } catch (e: Exception) { null } ?: return false
+        return KioskPlan.verified(info.packageName, certs(ctx, KioskPlan.PKG))
+    }
+
+    /** Asks Little Explorer whether [pin] is the parent PIN. [KioskPlan.Answer.Fallback] when it can't or won't say. */
+    fun verifyParentPin(ctx: Context, pin: String): KioskPlan.Answer {
+        if (!verified(ctx)) return KioskPlan.Answer.Fallback
+        val b = try {
+            ctx.contentResolver.call(uri, KioskPlan.METHOD, null, Bundle().apply { putString("pin", pin) })
+        } catch (e: Exception) { null }
+        return KioskPlan.answer(b?.getString("result"), b?.getLong("lockedForMs") ?: 0)
+    }
+}

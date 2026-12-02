@@ -8,9 +8,10 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
 /**
- * The parent PIN that opens Setup. Same rules as Little Explorer's parent PIN (4 to 8 digits, salted PBKDF2 hash, 5 wrong
- * in a row lock it for 1, 2, 4, 8, max 15 minutes), but kept in this app: Little Explorer's PIN lives in its private
- * storage and it offers no way to check one (its bridge only answers status/putDay). Chosen on first use. Never logged.
+ * This app's own parent PIN for Setup (4 to 8 digits, salted PBKDF2 hash, 5 wrong in a row lock it for 1, 2, 4, 8, max 15
+ * minutes). It is the fallback: with Little Explorer installed, Setup asks it to check the parent profile PIN instead
+ * (KioskLink, over its app bridge) and this one is used only when Little Explorer is absent, signed out, or has no profile PIN
+ * to check against. Chosen on first use. Never logged.
  */
 object Pin {
     val REGEX = Regex("^\\d{4,8}$")
