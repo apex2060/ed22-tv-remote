@@ -24,7 +24,7 @@ class KioskPlanTest {
         assertEquals(KioskPlan.Answer.Locked(0), KioskPlan.answer("locked", -5))
         assertEquals(KioskPlan.Answer.Unavailable, KioskPlan.answer("error", 0))   // a PIN exists but couldn't be read: try again, no fallback
         // no PIN in Little Explorer, no answer, an old Little Explorer, junk: never OK, fall back to this app's own PIN
-        for (r in listOf("no_pin", null, "", "OK", "denied", "error", "1")) assertEquals(r, KioskPlan.Answer.Fallback, KioskPlan.answer(r, 0))
+        for (r in listOf("no_pin", null, "", "OK", "denied", "1")) assertEquals(r, KioskPlan.Answer.Fallback, KioskPlan.answer(r, 0))
     }
 
     @Test fun bridgeConstantsMatchLittleExplorer() {
