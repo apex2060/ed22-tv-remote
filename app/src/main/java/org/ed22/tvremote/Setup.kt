@@ -42,13 +42,19 @@ enum class Step(val label: String) {
     OWNER("Put the Ed22 TV app in charge"),
     KEYS("Turn on the remote filter"),
     START("Start it"),
+    REMOTE("Set up the remote"),
 }
 
 /**
  * The whole setup, in order. [onStep] is called when a step starts. Throws [Problem] with a plain message when a step fails;
  * running it again is safe (steps already done are skipped).
  */
-class Setup(private val tv: () -> Tv, private val phone: Phone, private val manifestUrl: String, private val workDir: File) {
+class Setup(private val tv: () -> Tv, private val phone: Phone, private val manifestUrl: String, private val workDir: File,
+            private val remote: (Tv, Job) -> RemoteSetup.Result = { t, j -> RemoteSetup(t, j).run() }) {
+
+    /** How the last step went (it never fails the setup: the TV works without remote buttons, "Set up remote" tries again). */
+    @Volatile var remoteResult: RemoteSetup.Result? = null
+        private set
 
     fun run(job: Job = Job(), onStep: (Step) -> Unit) {
         try { steps(job, onStep) } catch (e: Exception) { if (job.cancelled) throw Cancelled() else throw e }
@@ -105,6 +111,10 @@ class Setup(private val tv: () -> Tv, private val phone: Phone, private val mani
             job.check()
             onStep(Step.START)
             t.shell("am start -n ${Plan.TV_ACTIVITY}")
+
+            job.check()
+            onStep(Step.REMOTE)
+            remoteResult = remote(t, job)
         }
     }
 }
