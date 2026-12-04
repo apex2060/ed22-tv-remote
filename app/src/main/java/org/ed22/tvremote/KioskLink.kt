@@ -35,6 +35,18 @@ object KioskLink {
         return KioskPlan.verified(info.packageName, certs(ctx, KioskPlan.PKG))
     }
 
+    /**
+     * CA-12: Little Explorer's generic `request` v1 (ed22-kiosk PR #35): {v, type, params JSON} -> [ChildMode.Answer].
+     * [ChildMode.Answer.Old] when the bridge isn't Little Explorer, is missing, or doesn't know `request` (an older LE).
+     */
+    fun request(ctx: Context, type: String, params: org.json.JSONObject = org.json.JSONObject()): ChildMode.Answer {
+        if (!verified(ctx)) return ChildMode.Answer.Old
+        val b = try {
+            ctx.contentResolver.call(uri, ChildMode.METHOD, null, Bundle().apply { putInt("v", 1); putString("type", type); putString("params", params.toString()) })
+        } catch (e: Exception) { null }
+        return ChildMode.answer(if (b == null || !b.containsKey("ok")) null else b.getBoolean("ok"), b?.getString("result"), b?.getString("error"), b?.getString("message"))
+    }
+
     /** Asks Little Explorer whether [pin] is the parent PIN. [KioskPlan.Answer.Fallback] when it can't or won't say. */
     fun verifyParentPin(ctx: Context, pin: String): KioskPlan.Answer {
         if (!verified(ctx)) return KioskPlan.Answer.Fallback
