@@ -94,6 +94,7 @@ class MainActivity : Activity() {
         if (t is ChildMode.Answer.Old) return ChildMode.Screen.Full
         val r = (t as? ChildMode.Answer.Ok)?.result ?: return ChildMode.Screen.Problem(ChildMode.problem(t))
         learnIdentity()
+        if (ChildMode.needsFlag(r)) KioskLink.request(this, "setToolFlag", ChildMode.flagParams())   // once: the next read has it; an old LE just doesn't answer
         return ChildMode.Screen.Child(sid, name, ChildMode.toolView(r))
     }
 
