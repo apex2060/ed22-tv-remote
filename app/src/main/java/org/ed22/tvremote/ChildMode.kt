@@ -69,6 +69,14 @@ object ChildMode {
         return ToolView(a.optBoolean("allowed", true) && (left == null || left > 0), left, targets)
     }
 
+    /**
+     * CA-12 follow-up (Ryan t513u): this app's time is TV time, not minutes on the tablet, so it tells Little Explorer not to time it
+     * (`leTrack: false` on the child's instance of this tool, the bridge's `setToolFlag`). Written when the instance doesn't have it yet.
+     */
+    const val FLAG = "leTrack"
+    fun needsFlag(r: JSONObject): Boolean = r.optJSONObject("data")?.opt(FLAG) != false
+    fun flagParams(): JSONObject = JSONObject().put("name", FLAG).put("value", false)
+
     /** "45 min" / "1 h 5 min" (rounded up to the minute). */
     fun duration(ms: Long): String {
         val m = ((ms + 59_999) / 60_000).coerceAtLeast(0)

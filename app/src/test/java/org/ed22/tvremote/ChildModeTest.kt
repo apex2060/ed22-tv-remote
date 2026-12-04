@@ -38,6 +38,14 @@ class ChildModeTest {
         assertTrue(ChildMode.toolView(JSONObject()).targets.isEmpty())
     }
 
+    @Test fun trackFlag() {
+        assertTrue(ChildMode.needsFlag(tool(null)))                                            // not set yet -> write it
+        assertTrue(ChildMode.needsFlag(JSONObject("""{"data":{"leTrack":true}}""")))
+        assertFalse(ChildMode.needsFlag(JSONObject("""{"data":{"leTrack":false}}""")))   // already set: no write (idempotent)
+        val p = ChildMode.flagParams()
+        assertEquals("leTrack", p.getString("name")); assertEquals(false, p.getBoolean("value")); assertEquals(2, p.length())
+    }
+
     @Test fun selectedTv() {
         val t = ChildMode.toolView(tool(null)).targets          // Bedroom kiosk_p_bd, Living Room kiosk_p_lr
         fun tv(name: String = "", dev: String = "", doc: String = "") = SavedTv("10.0.0.5", 5555, name, SavedTv.Keys.REMOTE, 0, dev, doc)
