@@ -63,7 +63,105 @@ class MainActivity : Activity() {
 
     // --- Remote ---
 
+    /**
+     * CA-12 phase 4: with Little Explorer here, ask it for the child on the tablet. A child -> the child screen (their TV apps);
+     * parent mode or an LE too old to answer -> the full remote below, as before.
+     */
     private fun showRemote() {
+        if (!KioskLink.verified(this)) return showFullRemote()
+        start("remote")
+        title("TV Remote")
+        body("Loading…", muted = true)
+        thread {
+            val s = childScreen()
+            runOnUiThread {
+                if (page.tag != "remote") return@runOnUiThread
+                when (s) {
+                    ChildMode.Screen.Full -> showFullRemote()
+                    is ChildMode.Screen.Child -> showChild(s)
+                    is ChildMode.Screen.Problem -> showChildProblem(s.text)
+                }
+            }
+        }
+    }
+
+    /** Off the main thread: getCurrentChild, then this app's tool instance for that child. */
+    private fun childScreen(): ChildMode.Screen {
+        val c = KioskLink.request(this, "getCurrentChild")
+        if (ChildMode.isParentMode(c)) return ChildMode.Screen.Full
+        val (sid, name) = ChildMode.child(c) ?: return ChildMode.Screen.Problem(ChildMode.problem(c))
+        val t = KioskLink.request(this, "getToolInstance", org.json.JSONObject().put("tool", "app:$packageName").put("studentId", sid))
+        if (t is ChildMode.Answer.Old) return ChildMode.Screen.Full
+        val r = (t as? ChildMode.Answer.Ok)?.result ?: return ChildMode.Screen.Problem(ChildMode.problem(t))
+        learnIdentity()
+        return ChildMode.Screen.Child(sid, name, ChildMode.toolView(r))
+    }
+
+    /** CA-12 (Ryan t509u): off the main thread, the active TV's identity over adb when not known yet (backfill for TVs saved before). */
+    private val idAsked = java.util.Collections.synchronizedSet(HashSet<String>())   // key-press backfill: once per TV per run
+
+    private fun learnIdentity(once: Boolean = false) {
+        val tv = tvs.active() ?: return
+        if (once && !idAsked.add(tv.id)) return
+        if (tv.deviceId.isNotEmpty() && tv.docId.isNotEmpty()) return
+        if (tv.keys == SavedTv.Keys.FOUND) return       // adb never let this phone in
+        link.identity(tv.host, tv.port)?.let { tvs.identify(tv.host, tv.port, it) }
+    }
+
+    private fun showChildProblem(text: String) {
+        start("remote")
+        title("TV Remote")
+        body(text, top = 8)
+        gap(1f)
+        bigButton("Try again") { showRemote() }
+        lightButton("Setup") { askPin() }
+    }
+
+    /** "<Name> · 45 min left", then a big button per app the parent picked for the selected TV; a tap opens it on the TV. */
+    private fun showChild(c: ChildMode.Screen.Child) {
+        start("remote")
+        title("TV Remote")
+        body(ChildMode.header(c.name, c.view), top = 8)
+        val msg = body("", muted = true, top = 4)
+        val shown = ChildMode.forSelected(c.view.targets, tvs.active())
+        if (shown.isEmpty()) body(if (c.view.targets.isEmpty()) "Ask a parent to pick TV apps for you (TV manager › Manage)."
+            else "No TV apps for you on ${tvs.active()?.label ?: "this TV"}. Switch TV, or ask a parent.", muted = true, top = 8)
+        var busy = false
+        for (t in shown) {
+            if (shown.size > 1) body(t.title, top = 16)
+            for (app in t.apps) bigButton(app.label) {
+                if (busy) return@bigButton
+                if (!c.view.allowed) { msg.text = "No TV time left now."; return@bigButton }
+                busy = true
+                msg.text = "Opening ${app.label} on ${t.title}…"
+                thread {
+                    val text = openOnTv(c, t, app)
+                    runOnUiThread { busy = false; if (page.tag == "remote") msg.text = text }
+                }
+            }
+        }
+        gap(1f)
+        lightButton("Refresh") { showRemote() }
+        if (tvs.all().size > 1) lightButton("Switch TV (${tvs.all().size})") { showTvList(edit = false) }
+        lightButton("Setup") { askPin() }
+    }
+
+    /** Off the main thread: sendCommand, then getCommandResult every 2 s for up to 20 s -> the line to show. */
+    private fun openOnTv(c: ChildMode.Screen.Child, t: ChildMode.Target, app: ChildMode.App): String {
+        val sent = KioskLink.request(this, "sendCommand", ChildMode.sendParams(t, app.pkg, c.studentId, c.view.leftMs))
+        if (sent is ChildMode.Answer.Err) return ChildMode.sendError(sent)
+        val r = (sent as? ChildMode.Answer.Ok)?.result ?: return "Update Little Explorer, then try again."
+        val id = r.optString("id")
+        val limit = if (r.isNull("limitMs")) null else r.optLong("limitMs")
+        val start = System.currentTimeMillis()
+        while (true) {
+            Thread.sleep(ChildMode.POLL_MS)
+            val res = KioskLink.request(this, "getCommandResult", org.json.JSONObject().put("target", t.path).put("id", id))
+            ChildMode.resultText((res as? ChildMode.Answer.Ok)?.result, app.label, limit, System.currentTimeMillis() - start >= ChildMode.WAIT_MS)?.let { return it }
+        }
+    }
+
+    private fun showFullRemote() {
         start("remote")
         title("TV Remote")
         val tv = savedTv()
@@ -78,6 +176,7 @@ class MainActivity : Activity() {
                 link.send(tv.first, tv.second, key) { err ->
                     runOnUiThread {
                         if (err == null) tvs.worked(tv.first, tv.second, SavedTv.Keys.ALLOWED)   // it answered: last seen now
+                        if (err == null && tvs.active()?.deviceId.isNullOrEmpty()) thread { learnIdentity(once = true) }   // backfill (CA-12)
                         if (page.tag == "remote") {
                             status.text = err ?: shown
                             status.setTextColor(getColor(if (err == null) R.color.on_chrome_muted else R.color.on_chrome))
@@ -293,18 +392,20 @@ class MainActivity : Activity() {
         gap(1f)
         lightButton("Cancel") { cancelSetup() }
         val mine = Job().also { job = it }
+        var ident: TvIdentity? = null
         thread {
             val result = runCatching {
                 DadbTv(host, port, File(filesDir, "adb")).also { t -> mine.onCancel { t.close() } }.use { t ->
                     t.shell("echo ok").let { if (!it.contains("ok")) throw Problem("The TV answered, but not the way a TV should.") }
-                    RemoteSetup(t, mine).run()
+                    RemoteSetup(t, mine).run().also { r -> runCatching { TvIdentity.parse(t.shell(TvIdentity.COMMAND)) }.getOrNull()?.let { ident = it } }
                 }
             }
             runOnUiThread {
                 if (job !== mine) return@runOnUiThread
                 job = null
                 result.fold(
-                    onSuccess = { r -> if (r is RemoteSetup.Result.On) { tvs.worked(host, port, SavedTv.Keys.REMOTE); showDone(remoteOnly = true) } else showError((r as RemoteSetup.Result.Off).why) { setUpRemote(host, port) } },
+                    onSuccess = { r -> ident?.let { tvs.worked(host, port, SavedTv.Keys.ALLOWED); tvs.identify(host, port, it) }
+                        if (r is RemoteSetup.Result.On) { tvs.worked(host, port, SavedTv.Keys.REMOTE); showDone(remoteOnly = true) } else showError((r as RemoteSetup.Result.Off).why) { setUpRemote(host, port) } },
                     onFailure = { showError(Errors.explain(it, host)) { setUpRemote(host, port) } },
                 )
             }
@@ -392,6 +493,7 @@ class MainActivity : Activity() {
                 result.fold(
                     onSuccess = {
                         tvs.worked(host, port, if (setup.remoteResult is RemoteSetup.Result.On) SavedTv.Keys.REMOTE else SavedTv.Keys.ALLOWED, makeActive = true)
+                        thread { learnIdentity() }      // the TV just set up is the active one (CA-12, Ryan t509u)
                         showDone(setup.remoteResult)
                     },
                     onFailure = { showError(Errors.explain(it, host)) { connect(host, port) } },

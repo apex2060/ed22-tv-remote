@@ -12,6 +12,10 @@ data class SavedTv(
     val keys: Keys,
     /** Last time it answered (Search found it, a key worked, or setup ran); 0 = never. */
     val lastSeen: Long,
+    /** CA-12 (Ryan t509u): the TV app's own device id ([TvIdentity]); "" until learned over adb (Setup, Set up remote, or a later connect). */
+    val deviceId: String = "",
+    /** Its TV record, `kiosk_<owner>_<deviceId>` (the doc id the parent's TV app picks are keyed by); "" until learned or while unpaired. */
+    val docId: String = "",
 ) {
     enum class Keys { FOUND, ALLOWED, REMOTE }
     val id get() = idOf(host, port)
@@ -66,6 +70,13 @@ class TvStore(private val read: (String) -> String?, private val write: (String,
         save(next, if (makeActive) id else activeId(l) ?: id)
     }
 
+    /** The TV app said who it is ([TvIdentity]); an unknown address is ignored. An empty doc id (unpaired) keeps the one known. */
+    fun identify(host: String, port: Int, ident: TvIdentity) {
+        val l = all(); val id = SavedTv.idOf(host, port)
+        if (l.none { it.id == id }) return
+        save(l.map { if (it.id == id) it.copy(deviceId = ident.deviceId, docId = ident.docId.ifEmpty { if (it.deviceId == ident.deviceId) it.docId else "" }) else it }, activeId(l))
+    }
+
     /** A blank name goes back to "TV at <address>". */
     fun rename(id: String, name: String) {
         val l = all()
@@ -82,7 +93,8 @@ class TvStore(private val read: (String) -> String?, private val write: (String,
 
     private fun save(l: List<SavedTv>, active: String?) {
         write(TVS, JSONArray().also { a ->
-            l.forEach { a.put(JSONObject().put("host", it.host).put("port", it.port).put("name", it.name).put("keys", it.keys.name).put("lastSeen", it.lastSeen)) }
+            l.forEach { a.put(JSONObject().put("host", it.host).put("port", it.port).put("name", it.name).put("keys", it.keys.name).put("lastSeen", it.lastSeen)
+                .put("deviceId", it.deviceId).put("docId", it.docId)) }
         }.toString())
         write(ACTIVE, active.orEmpty())
         // The older single address, for Setup's address box.
@@ -94,7 +106,8 @@ class TvStore(private val read: (String) -> String?, private val write: (String,
         (0 until a.length()).mapNotNull { i ->
             val o = a.optJSONObject(i) ?: return@mapNotNull null
             val addr = Plan.parseAddress("${o.optString("host")}:${o.optInt("port", Plan.ADB_PORT)}") ?: return@mapNotNull null
-            SavedTv(addr.first, addr.second, o.optString("name"), runCatching { SavedTv.Keys.valueOf(o.optString("keys")) }.getOrDefault(SavedTv.Keys.FOUND), o.optLong("lastSeen", 0L))
+            SavedTv(addr.first, addr.second, o.optString("name"), runCatching { SavedTv.Keys.valueOf(o.optString("keys")) }.getOrDefault(SavedTv.Keys.FOUND), o.optLong("lastSeen", 0L),
+                o.optString("deviceId"), o.optString("docId"))
         }.distinctBy { it.id }
     } catch (e: Exception) { emptyList() }
 
@@ -115,6 +128,29 @@ class TvStore(private val read: (String) -> String?, private val write: (String,
                 m < 48 * 60 -> "seen ${m / 60} h ago"
                 else -> "seen ${m / (24 * 60)} days ago"
             }
+        }
+    }
+}
+
+/**
+ * CA-12 (Ryan t509u): which TV record a saved TV is. The TV app answers over the adb connection the phone already has
+ * (ed22-hol-kiosk AdbSetupReceiver, shell-only): data "device=<Prefs.deviceId>;doc=<kiosk_<owner>_<deviceId> or empty>".
+ * An older TV app doesn't answer -> null (the child screen falls back to matching by name).
+ */
+data class TvIdentity(val deviceId: String, val docId: String) {
+    companion object {
+        const val COMMAND = "am broadcast -n org.ed22.holkiosk/.AdbSetupReceiver --es step identity"
+        private val DEVICE = Regex("^[A-Za-z0-9_-]{1,64}$")
+        private val DOC = Regex("^kiosk_[A-Za-z0-9_-]{1,128}_([A-Za-z0-9_-]{1,64})$")
+
+        /** `am broadcast` output -> the identity, or null (no answer / malformed / a doc id that isn't this device's). */
+        fun parse(out: String): TvIdentity? {
+            val data = RemoteSetup.parseBroadcast(out) ?: return null
+            val f = data.split(';').mapNotNull { p -> p.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0].trim() to it[1].trim() } }.toMap()
+            val dev = f["device"].orEmpty(); val doc = f["doc"].orEmpty()
+            if (!DEVICE.matches(dev)) return null
+            if (doc.isNotEmpty() && (!DOC.matches(doc) || !doc.endsWith("_$dev"))) return null
+            return TvIdentity(dev, doc)
         }
     }
 }
