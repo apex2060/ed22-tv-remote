@@ -27,6 +27,7 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("tvremote", MODE_PRIVATE) }
     private val pin by lazy { PinStore(getSharedPreferences("tvremote_pin", MODE_PRIVATE)) }
     private val link by lazy { RemoteLink { host, port -> DadbTv(host, port, File(filesDir, "adb")) } }
+    private val tvs by lazy { TvStore({ prefs.getString(it, null) }, { k, v -> prefs.edit().putString(k, v).apply() }) }   // the TVs this phone knows
     private var job: Job? = null      // the setup that is running, if any
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -57,7 +58,8 @@ class MainActivity : Activity() {
 
     // --- The TV we know ---
 
-    private fun savedTv(): Pair<String, Int>? = Plan.parseAddress(prefs.getString("last", "") ?: "")
+    /** The TV the remote controls now (the active one of the saved TVs; an older install's single TV is migrated on first read). */
+    private fun savedTv(): Pair<String, Int>? = tvs.active()?.let { it.host to it.port }
 
     // --- Remote ---
 
@@ -70,12 +72,14 @@ class MainActivity : Activity() {
             body("Tap Setup to connect your first TV.", muted = true)
             gap(1f)
         } else {
-            val status = body("TV at ${tv.first}", muted = true)
+            val shown = tvs.active()?.label ?: "TV at ${tv.first}"
+            val status = body(shown, muted = true)
             val press = { key: Key ->
                 link.send(tv.first, tv.second, key) { err ->
                     runOnUiThread {
+                        if (err == null) tvs.worked(tv.first, tv.second, SavedTv.Keys.ALLOWED)   // it answered: last seen now
                         if (page.tag == "remote") {
-                            status.text = err ?: "TV at ${tv.first}"
+                            status.text = err ?: shown
                             status.setTextColor(getColor(if (err == null) R.color.on_chrome_muted else R.color.on_chrome))
                         }
                     }
@@ -90,7 +94,66 @@ class MainActivity : Activity() {
             pad.row(Key.VOL_DOWN, Key.MUTE, Key.VOL_UP, press)
             pad.row(null, Key.POWER, null, press)
         }
+        if (tv != null) lightButton("Switch TV (${tvs.all().size})") { showTvList(edit = false) }
         lightButton("Setup") { askPin() }
+    }
+
+    // --- Saved TVs: switch (anyone), rename / forget (behind the parent PIN like Setup) ---
+
+    private fun showTvList(edit: Boolean) {
+        start("tvs")
+        title(if (edit) "Edit TVs" else "Switch TV")
+        val list = tvs.all()
+        val active = tvs.active()?.id
+        val now = System.currentTimeMillis()
+        if (list.isEmpty()) body("No TVs yet. Tap Setup on the remote to connect one.", muted = true)
+        list.forEach { tv ->
+            val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundResource(R.drawable.card); setPadding(dp(16), dp(14), dp(16), dp(14)) }
+            card.addView(TextView(this).apply {
+                text = (if (tv.id == active) "● " else "○ ") + tv.label
+                setTextAppearance(R.style.Body)
+                if (tv.id == active) setTypeface(null, Typeface.BOLD)
+            })
+            card.addView(TextView(this).apply { text = "${tv.address} · ${TvStore.describe(tv, now)}"; setTextAppearance(R.style.Body); setTextColor(getColor(R.color.on_chrome_muted)); textSize = 14f })
+            if (edit) {
+                val row = LinearLayout(this).apply { gravity = Gravity.END }
+                row.addView(smallButton("Rename") { renameTv(tv) })
+                row.addView(smallButton("Forget") { forgetTv(tv) })
+                card.addView(row)
+            } else {
+                card.setOnClickListener { tvs.select(tv.id); showRemote() }
+            }
+            page.addView(card, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        }
+        gap(1f)
+        if (!edit && list.isNotEmpty()) lightButton("Edit TVs") { askPin { showTvList(edit = true) } }
+        lightButton("Back") { showRemote() }
+    }
+
+    private fun smallButton(text: String, onClick: () -> Unit) = Button(this).apply {
+        this.text = text; isAllCaps = false; stateListAnimator = null
+        setBackgroundResource(R.drawable.btn_light); setTextColor(getColor(R.color.on_chrome))
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)).apply { topMargin = dp(8); marginStart = dp(8) }
+    }
+
+    private fun renameTv(tv: SavedTv) {
+        val field = EditText(this).apply {
+            setText(tv.name); hint = "TV at ${tv.address}"; isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            filters = arrayOf(android.text.InputFilter.LengthFilter(TvStore.MAX_NAME))
+            setSelection(text.length)
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Name this TV").setView(field)
+            .setPositiveButton("Save") { _, _ -> tvs.rename(tv.id, field.text.toString()); showTvList(edit = true) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun forgetTv(tv: SavedTv) {
+        android.app.AlertDialog.Builder(this).setTitle("Forget ${tv.label}?")
+            .setMessage("It is removed from this phone's list only. The TV is not changed, and you can find it again with Setup.")
+            .setPositiveButton("Forget") { _, _ -> tvs.forget(tv.id); if (tvs.all().isEmpty()) showRemote() else showTvList(edit = true) }
+            .setNegativeButton("Cancel", null).show()
     }
 
     private val labels = mapOf(Key.UP to "▲", Key.DOWN to "▼", Key.LEFT to "◀", Key.RIGHT to "▶", Key.OK to "OK", Key.BACK to "Back",
@@ -120,9 +183,9 @@ class MainActivity : Activity() {
 
     // --- Parent PIN (opens Setup) ---
 
-    private fun askPin() {
+    private fun askPin(then: () -> Unit = { showIntro() }) {
         // With Little Explorer here (right app, right signing key) its parent PIN opens Setup; otherwise this app's own PIN.
-        if (!KioskLink.verified(this)) return askLocalPin()
+        if (!KioskLink.verified(this)) return askLocalPin(then)
         start("pin")
         title("Parent PIN")
         body("Type your parent PIN (the one from your Ed22 account) to open Setup.", muted = true)
@@ -140,11 +203,11 @@ class MainActivity : Activity() {
                     busy = false
                     if (page.tag != "pin") return@runOnUiThread
                     when (a) {
-                        KioskPlan.Answer.Ok -> { hideKeyboard(); showIntro() }
+                        KioskPlan.Answer.Ok -> { hideKeyboard(); then() }
                         KioskPlan.Answer.Wrong -> { field.setText(""); msg.text = "That PIN isn't right." }
                         is KioskPlan.Answer.Locked -> { field.setText(""); msg.text = "Too many tries. Wait ${(a.ms + 59_999) / 60_000} min and try again." }
                         KioskPlan.Answer.Unavailable -> msg.text = "Couldn't check the PIN right now. Make sure this device is online and try again."
-                        KioskPlan.Answer.Fallback -> { hideKeyboard(); askLocalPin() }   // no parent PIN to check against in Little Explorer, or it didn't answer
+                        KioskPlan.Answer.Fallback -> { hideKeyboard(); askLocalPin(then) }   // no parent PIN to check against in Little Explorer, or it didn't answer
                     }
                 }
             }
@@ -155,8 +218,8 @@ class MainActivity : Activity() {
     }
 
     /** This app's own parent PIN (used when Little Explorer isn't here or has no parent PIN). */
-    private fun askLocalPin() {
-        if (!pin.hasPin()) return showNewPin()
+    private fun askLocalPin(then: () -> Unit = { showIntro() }) {
+        if (!pin.hasPin()) return showNewPin(then)
         start("pin")
         title("Parent PIN")
         body("Type the parent PIN to open Setup.", muted = true)
@@ -164,7 +227,7 @@ class MainActivity : Activity() {
         val msg = body("", top = 8)
         val go = {
             when (pin.verify(field.text.toString())) {
-                Pin.Check.OK -> { hideKeyboard(); showIntro() }
+                Pin.Check.OK -> { hideKeyboard(); then() }
                 Pin.Check.LOCKED -> { field.setText(""); msg.text = "Too many tries. Wait ${(pin.lockedForMs() + 59_999) / 60_000} min and try again." }
                 Pin.Check.WRONG -> { field.setText(""); msg.text = "That PIN isn't right." }
             }
@@ -174,7 +237,7 @@ class MainActivity : Activity() {
         lightButton("Back") { hideKeyboard(); showRemote() }
     }
 
-    private fun showNewPin() {
+    private fun showNewPin(then: () -> Unit = { showIntro() }) {
         start("pin")
         title("Choose a parent PIN")
         body("4 to 8 numbers. You'll need it to open Setup, so children can't change the TV.", muted = true)
@@ -186,7 +249,7 @@ class MainActivity : Activity() {
             when {
                 !Pin.REGEX.matches(x) -> msg.text = "The PIN must be 4 to 8 numbers."
                 x != b.text.toString() -> msg.text = "The two PINs don't match."
-                else -> { pin.set(x); hideKeyboard(); showIntro() }
+                else -> { pin.set(x); hideKeyboard(); then() }
             }
         }
         lightButton("Back") { hideKeyboard(); showRemote() }
@@ -241,7 +304,7 @@ class MainActivity : Activity() {
                 if (job !== mine) return@runOnUiThread
                 job = null
                 result.fold(
-                    onSuccess = { r -> if (r is RemoteSetup.Result.On) showDone(remoteOnly = true) else showError((r as RemoteSetup.Result.Off).why) { setUpRemote(host, port) } },
+                    onSuccess = { r -> if (r is RemoteSetup.Result.On) { tvs.worked(host, port, SavedTv.Keys.REMOTE); showDone(remoteOnly = true) } else showError((r as RemoteSetup.Result.Off).why) { setUpRemote(host, port) } },
                     onFailure = { showError(Errors.explain(it, host)) { setUpRemote(host, port) } },
                 )
             }
@@ -257,7 +320,8 @@ class MainActivity : Activity() {
             body("No TV found. Check step 4 (USB debugging) and the Wi-Fi, or type the address below.")
         } else {
             body("Tap your TV:")
-            found.forEach { ip -> bigButton("TV at $ip") { connect(ip, Plan.ADB_PORT) } }
+            val known = tvs.all().associateBy { it.id }
+            found.forEach { ip -> bigButton(known[SavedTv.idOf(ip, Plan.ADB_PORT)]?.label ?: "TV at $ip") { connect(ip, Plan.ADB_PORT) } }
         }
         val search = lightButton(if (found == null) "Search for the TV" else "Search again") {}
         search.setOnClickListener {
@@ -265,7 +329,10 @@ class MainActivity : Activity() {
             if (me == null) { showError("This device isn't on Wi-Fi. Connect it to the same Wi-Fi as the TV.", null); return@setOnClickListener }
             search.isEnabled = false
             search.text = "Searching…"
-            thread { val list = Scan.find(me); runOnUiThread { if (page.tag == "find") showFind(list) } }
+            thread {
+                val list = Scan.find(me)
+                runOnUiThread { list.forEach { tvs.found(it, Plan.ADB_PORT) }; if (page.tag == "find") showFind(list) }   // remembered even if the screen moved on
+            }
         }
 
         body("TV address (on the TV: Settings → Network & Internet → your Wi-Fi):", muted = true, top = 28)
@@ -275,7 +342,7 @@ class MainActivity : Activity() {
             setTextColor(getColor(R.color.on_chrome))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_ACTION_GO
-            setText(prefs.getString("last", ""))
+            setText(tvs.active()?.address.orEmpty())
             isSingleLine = true
         }
         page.addView(field)
@@ -323,7 +390,10 @@ class MainActivity : Activity() {
                 if (job !== mine) return@runOnUiThread       // cancelled: the screen has already moved on
                 job = null
                 result.fold(
-                    onSuccess = { prefs.edit().putString("last", if (port == Plan.ADB_PORT) host else "$host:$port").apply(); showDone(setup.remoteResult) },
+                    onSuccess = {
+                        tvs.worked(host, port, if (setup.remoteResult is RemoteSetup.Result.On) SavedTv.Keys.REMOTE else SavedTv.Keys.ALLOWED, makeActive = true)
+                        showDone(setup.remoteResult)
+                    },
                     onFailure = { showError(Errors.explain(it, host)) { connect(host, port) } },
                 )
             }
