@@ -32,6 +32,11 @@ class RemoteLink(private val connect: (host: String, port: Int) -> Tv) {
         return Errors.explain(last ?: Exception(), host)
     }
 
+    /** CA-12: asks the TV app who it is ([TvIdentity]) on the same connection, waiting for it (call off the main thread). */
+    fun identity(host: String, port: Int): TvIdentity? = runCatching {
+        exec.submit<TvIdentity?> { runCatching { TvIdentity.parse(open(host, port).shell(TvIdentity.COMMAND)) }.getOrElse { drop(); null } }.get()
+    }.getOrNull()
+
     private fun open(host: String, port: Int): Tv {
         val want = "$host:$port"
         if (at != want) drop()

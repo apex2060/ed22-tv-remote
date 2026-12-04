@@ -83,12 +83,16 @@ object ChildMode {
     }
 
     /**
-     * The targets for the selected TV: the phone knows TVs by address and LE by TV doc, so: the only target, else the one whose
-     * title is the selected TV's name, else all of them (each shown under its title).
+     * The targets for the selected TV, by its identity (Ryan t509u): the target whose TV doc id is the saved TV's doc id, or ends in
+     * `_<deviceId>` (kiosk_<owner>_<deviceId>). A TV whose identity is known but has no target shows nothing (no apps on this TV).
+     * Only for a saved TV with no identity yet (an older TV app, not reached since): the only target, else a name match, else all.
      */
-    fun forSelected(targets: List<Target>, selectedName: String?): List<Target> {
+    fun forSelected(targets: List<Target>, selected: SavedTv?): List<Target> {
+        val doc = selected?.docId.orEmpty(); val dev = selected?.deviceId.orEmpty()
+        if (doc.isNotEmpty() || dev.isNotEmpty())
+            return targets.filter { t -> val id = t.path.substringAfterLast('/').ifEmpty { t.id }; (doc.isNotEmpty() && id == doc) || (dev.isNotEmpty() && id.endsWith("_$dev")) }
         if (targets.size <= 1) return targets
-        val n = selectedName?.trim()?.lowercase().orEmpty()
+        val n = selected?.label?.trim()?.lowercase().orEmpty()
         return targets.filter { it.title.trim().lowercase() == n }.ifEmpty { targets }
     }
 

@@ -93,7 +93,19 @@ class MainActivity : Activity() {
         val t = KioskLink.request(this, "getToolInstance", org.json.JSONObject().put("tool", "app:$packageName").put("studentId", sid))
         if (t is ChildMode.Answer.Old) return ChildMode.Screen.Full
         val r = (t as? ChildMode.Answer.Ok)?.result ?: return ChildMode.Screen.Problem(ChildMode.problem(t))
+        learnIdentity()
         return ChildMode.Screen.Child(sid, name, ChildMode.toolView(r))
+    }
+
+    /** CA-12 (Ryan t509u): off the main thread, the active TV's identity over adb when not known yet (backfill for TVs saved before). */
+    private val idAsked = java.util.Collections.synchronizedSet(HashSet<String>())   // key-press backfill: once per TV per run
+
+    private fun learnIdentity(once: Boolean = false) {
+        val tv = tvs.active() ?: return
+        if (once && !idAsked.add(tv.id)) return
+        if (tv.deviceId.isNotEmpty() && tv.docId.isNotEmpty()) return
+        if (tv.keys == SavedTv.Keys.FOUND) return       // adb never let this phone in
+        link.identity(tv.host, tv.port)?.let { tvs.identify(tv.host, tv.port, it) }
     }
 
     private fun showChildProblem(text: String) {
@@ -111,8 +123,9 @@ class MainActivity : Activity() {
         title("TV Remote")
         body(ChildMode.header(c.name, c.view), top = 8)
         val msg = body("", muted = true, top = 4)
-        val shown = ChildMode.forSelected(c.view.targets, tvs.active()?.label)
-        if (shown.isEmpty()) body("Ask a parent to pick TV apps for you (TV manager › Manage).", muted = true, top = 8)
+        val shown = ChildMode.forSelected(c.view.targets, tvs.active())
+        if (shown.isEmpty()) body(if (c.view.targets.isEmpty()) "Ask a parent to pick TV apps for you (TV manager › Manage)."
+            else "No TV apps for you on ${tvs.active()?.label ?: "this TV"}. Switch TV, or ask a parent.", muted = true, top = 8)
         var busy = false
         for (t in shown) {
             if (shown.size > 1) body(t.title, top = 16)
@@ -163,6 +176,7 @@ class MainActivity : Activity() {
                 link.send(tv.first, tv.second, key) { err ->
                     runOnUiThread {
                         if (err == null) tvs.worked(tv.first, tv.second, SavedTv.Keys.ALLOWED)   // it answered: last seen now
+                        if (err == null && tvs.active()?.deviceId.isNullOrEmpty()) thread { learnIdentity(once = true) }   // backfill (CA-12)
                         if (page.tag == "remote") {
                             status.text = err ?: shown
                             status.setTextColor(getColor(if (err == null) R.color.on_chrome_muted else R.color.on_chrome))
@@ -378,18 +392,20 @@ class MainActivity : Activity() {
         gap(1f)
         lightButton("Cancel") { cancelSetup() }
         val mine = Job().also { job = it }
+        var ident: TvIdentity? = null
         thread {
             val result = runCatching {
                 DadbTv(host, port, File(filesDir, "adb")).also { t -> mine.onCancel { t.close() } }.use { t ->
                     t.shell("echo ok").let { if (!it.contains("ok")) throw Problem("The TV answered, but not the way a TV should.") }
-                    RemoteSetup(t, mine).run()
+                    RemoteSetup(t, mine).run().also { r -> runCatching { TvIdentity.parse(t.shell(TvIdentity.COMMAND)) }.getOrNull()?.let { ident = it } }
                 }
             }
             runOnUiThread {
                 if (job !== mine) return@runOnUiThread
                 job = null
                 result.fold(
-                    onSuccess = { r -> if (r is RemoteSetup.Result.On) { tvs.worked(host, port, SavedTv.Keys.REMOTE); showDone(remoteOnly = true) } else showError((r as RemoteSetup.Result.Off).why) { setUpRemote(host, port) } },
+                    onSuccess = { r -> ident?.let { tvs.worked(host, port, SavedTv.Keys.ALLOWED); tvs.identify(host, port, it) }
+                        if (r is RemoteSetup.Result.On) { tvs.worked(host, port, SavedTv.Keys.REMOTE); showDone(remoteOnly = true) } else showError((r as RemoteSetup.Result.Off).why) { setUpRemote(host, port) } },
                     onFailure = { showError(Errors.explain(it, host)) { setUpRemote(host, port) } },
                 )
             }
@@ -477,6 +493,7 @@ class MainActivity : Activity() {
                 result.fold(
                     onSuccess = {
                         tvs.worked(host, port, if (setup.remoteResult is RemoteSetup.Result.On) SavedTv.Keys.REMOTE else SavedTv.Keys.ALLOWED, makeActive = true)
+                        thread { learnIdentity() }      // the TV just set up is the active one (CA-12, Ryan t509u)
                         showDone(setup.remoteResult)
                     },
                     onFailure = { showError(Errors.explain(it, host)) { connect(host, port) } },

@@ -39,10 +39,16 @@ class ChildModeTest {
     }
 
     @Test fun selectedTv() {
-        val t = ChildMode.toolView(tool(null)).targets
-        assertEquals(listOf("Living Room"), ChildMode.forSelected(t, " living room ").map { it.title })
-        assertEquals(2, ChildMode.forSelected(t, "TV at 192.168.1.5").size)                               // no name match: all, under titles
-        assertEquals(1, ChildMode.forSelected(t.take(1), "anything").size)
+        val t = ChildMode.toolView(tool(null)).targets          // Bedroom kiosk_p_bd, Living Room kiosk_p_lr
+        fun tv(name: String = "", dev: String = "", doc: String = "") = SavedTv("10.0.0.5", 5555, name, SavedTv.Keys.REMOTE, 0, dev, doc)
+        assertEquals(listOf("Living Room"), ChildMode.forSelected(t, tv(name = "Bedroom", doc = "kiosk_p_lr")).map { it.title })   // by id, never by name
+        assertEquals(listOf("Bedroom"), ChildMode.forSelected(t, tv(dev = "bd")).map { it.title })                                   // kiosk_<owner>_<deviceId>
+        assertEquals(emptyList<String>(), ChildMode.forSelected(t, tv(name = "Living Room", dev = "zz", doc = "kiosk_p_zz")).map { it.title })   // known TV, no apps here
+        // fallback only without an identity (older TV app, not reached since)
+        assertEquals(listOf("Living Room"), ChildMode.forSelected(t, tv(name = " living room ")).map { it.title })
+        assertEquals(2, ChildMode.forSelected(t, tv()).size)
+        assertEquals(1, ChildMode.forSelected(t.take(1), tv(name = "x")).size)
+        assertEquals(2, ChildMode.forSelected(t, null).size)
     }
 
     @Test fun send() {
