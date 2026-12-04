@@ -57,7 +57,8 @@ class SetupTest {
         assertTrue("dpm set-device-owner ${Plan.TV_ADMIN}" in tv.log)
         assertTrue("settings put secure enabled_accessibility_services ${Plan.TV_KEY_FILTER}" in tv.log)
         assertTrue("settings put secure accessibility_enabled 1" in tv.log)
-        assertEquals("am start -n ${Plan.TV_ACTIVITY}", tv.log.last())
+        assertTrue("am start -n ${Plan.TV_ACTIVITY}" in tv.log)
+        assertTrue(tv.log.indexOf("am start -n ${Plan.TV_ACTIVITY}") < tv.log.indexOf("getprop ro.build.version.sdk"))
         assertTrue(dir.listFiles().isNullOrEmpty())   // the downloaded APK is removed
     }
 

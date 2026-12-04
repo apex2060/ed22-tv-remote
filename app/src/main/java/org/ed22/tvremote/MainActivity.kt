@@ -218,7 +218,34 @@ class MainActivity : Activity() {
         stepRow(R.drawable.pic_toggle, "4", "Go back to System → Developer options and turn on \"USB debugging\".")
         stepRow(R.drawable.pic_wifi, "5", "Make sure the TV is on the same Wi-Fi as this device.")
         bigButton("Next") { showFind() }
+        savedTv()?.let { (h, p) -> lightButton("Set up remote on TV at $h") { setUpRemote(h, p) } }
         lightButton("Back") { showRemote() }
+    }
+
+    /** "Set up remote": only the last step, for a TV that is already set up (or whose remote step didn't work). */
+    private fun setUpRemote(host: String, port: Int) {
+        start("work")
+        title("Setting up the remote")
+        body("Setting up remote…", muted = true)
+        gap(1f)
+        lightButton("Cancel") { cancelSetup() }
+        val mine = Job().also { job = it }
+        thread {
+            val result = runCatching {
+                DadbTv(host, port, File(filesDir, "adb")).also { t -> mine.onCancel { t.close() } }.use { t ->
+                    t.shell("echo ok").let { if (!it.contains("ok")) throw Problem("The TV answered, but not the way a TV should.") }
+                    RemoteSetup(t, mine).run()
+                }
+            }
+            runOnUiThread {
+                if (job !== mine) return@runOnUiThread
+                job = null
+                result.fold(
+                    onSuccess = { r -> if (r is RemoteSetup.Result.On) showDone(remoteOnly = true) else showError((r as RemoteSetup.Result.Off).why) { setUpRemote(host, port) } },
+                    onFailure = { showError(Errors.explain(it, host)) { setUpRemote(host, port) } },
+                )
+            }
+        }
     }
 
     private fun showFind(found: List<String>? = null) {
@@ -286,7 +313,7 @@ class MainActivity : Activity() {
                     runOnUiThread {   // all marks happen on the UI thread, in order
                         if (job !== mine) return@runOnUiThread
                         current?.let { mark(rows.getValue(it), "✓", it.label, false) }
-                        mark(rows.getValue(step), "▶", step.label, true)
+                        mark(rows.getValue(step), "▶", if (step == Step.REMOTE) "Setting up remote…" else step.label, true)
                         current = step
                         if (step.ordinal > Step.CONNECT.ordinal) note.visibility = View.GONE
                     }
@@ -296,7 +323,7 @@ class MainActivity : Activity() {
                 if (job !== mine) return@runOnUiThread       // cancelled: the screen has already moved on
                 job = null
                 result.fold(
-                    onSuccess = { prefs.edit().putString("last", if (port == Plan.ADB_PORT) host else "$host:$port").apply(); showDone() },
+                    onSuccess = { prefs.edit().putString("last", if (port == Plan.ADB_PORT) host else "$host:$port").apply(); showDone(setup.remoteResult) },
                     onFailure = { showError(Errors.explain(it, host)) { connect(host, port) } },
                 )
             }
@@ -310,12 +337,18 @@ class MainActivity : Activity() {
         showFind()
     }
 
-    private fun showDone() {
+    private fun showDone(remote: RemoteSetup.Result? = null, remoteOnly: Boolean = false) {
         start("done")
         page.addView(ImageView(this).apply { setImageResource(R.drawable.pic_done) }, LinearLayout.LayoutParams(dp(96), dp(96)))
         title("Done!")
-        body("The TV now shows a code.")
-        body("On ed22.org go to Real Things → TVs → Add a TV, and type that code.", top = 12)
+        if (remoteOnly) {
+            body("The remote buttons are on for this TV.")
+        } else {
+            body("The TV now shows a code.")
+            body("On ed22.org go to Real Things → TVs → Add a TV, and type that code.", top = 12)
+            // The TV works without them; Setup → "Set up remote on TV at …" tries again later.
+            if (remote is RemoteSetup.Result.Off) body(remote.why, muted = true, top = 12)
+        }
         gap(1f)
         bigButton("Open the remote") { showRemote() }
         lightButton("Set up another TV") { showIntro() }
