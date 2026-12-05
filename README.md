@@ -25,6 +25,17 @@ Not built yet: a Remote tab (D-pad / keys over adb).
 - **Starts on a remote:** D-pad, OK, Back, Home, Vol −/Mute/Vol +, Power, sent as adb key events to the saved TV
   (the address saved by the last successful setup). One adb connection is kept and made again if it drops. No TV saved:
   "No TV yet" and a Setup button.
+- **Child screen keys go through the TV's Firestore doc, not adb (AE-21, Ryan t824u).** Under a child's app tiles (while their session
+  runs) each button writes a command to `share/library/myItems/kiosk_<owner>_<device>` (`command`), the same shapes the /me web remote
+  sends: `key {keys:['DPAD_UP'|'DPAD_DOWN'|'DPAD_LEFT'|'DPAD_RIGHT'|'DPAD_CENTER'|'BACK'|'HOME']}`, `media {action:'toggle'}` (Play/Pause),
+  `volume {delta:1|-1}` and `volume {mute:<opposite of status.muted>}`. The app never touches Firestore itself: it asks Little Explorer's
+  bridge (`request sendCommand`, which writes as the parent, or through tvShare for a shared TV, and stamps id / at / by). The HOL Kiosk TV
+  app (0.3.18+) relays each key through its own adb and answers in `status.remote`; the app reads that answer (`getCommandResult`) and shows
+  only a problem. Status (online, `window.open`, `keyService.paired`, `muted`) comes from the doc through `request getTvStatus` (needs the
+  Little Explorer that has it; an older one answers `getCommandResult`, which still carries `childSession`). No "Allow USB debugging" is
+  needed for this. Outside the child's window the TV refuses keys ("keys only work while a window is open"; the child sees "The TV isn't
+  open for you right now."), and the keys are hidden when the session ends. adb is still used for Setup (finding / setting up a TV) and for the
+  parent remote on this phone (no child on the tablet, or no Little Explorer): that phone has no Firestore sign-in. Code: `TvDoc.kt`, tests `TvDocTest`.
 - **[Setup]** (bottom of the remote) asks for the **parent PIN** first. The PIN is chosen the first time (4 to 8 digits, typed twice),
   kept as a salted PBKDF2 hash in this app's private storage, with the same lockout as Little Explorer (5 wrong = 1 min, then 2, 4, 8, max 15).
   Little Explorer's own PIN can't be reused: it is a hash in that app's private storage and its bridge has no "check this PIN" call.

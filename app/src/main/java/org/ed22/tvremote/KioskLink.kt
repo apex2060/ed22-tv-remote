@@ -47,6 +47,9 @@ object KioskLink {
         return ChildMode.answer(if (b == null || !b.containsKey("ok")) null else b.getBoolean("ok"), b?.getString("result"), b?.getString("error"), b?.getString("message"))
     }
 
+    /** AE-21: the TV doc's status through the bridge (getTvStatus; an older LE answers getCommandResult, which also has `childSession`). */
+    fun tvStatus(ctx: Context, path: String): ChildMode.Answer = TvDoc.statusVia({ type, params -> request(ctx, type, params) }, path)
+
     /** Asks Little Explorer whether [pin] is the parent PIN. [KioskPlan.Answer.Fallback] when it can't or won't say. */
     fun verifyParentPin(ctx: Context, pin: String): KioskPlan.Answer {
         if (!verified(ctx)) return KioskPlan.Answer.Fallback
