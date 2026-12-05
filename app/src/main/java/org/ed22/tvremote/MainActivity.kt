@@ -99,7 +99,7 @@ class MainActivity : Activity() {
         val view = ChildMode.toolView(r)
         // t517u: a session already running for this child on the selected TV (the app was reopened) -> the remote keys show at once
         val running = ChildMode.firstActive(ChildMode.forSelected(view.targets, tvs.active()),
-            { t -> KioskLink.request(this, "getCommandResult", ChildMode.statusParams(t)) }, sid, System.currentTimeMillis())
+            { t -> KioskLink.tvStatus(this, t.path) }, sid, System.currentTimeMillis())
         return ChildMode.Screen.Child(sid, name, view, running)
     }
 
@@ -133,11 +133,12 @@ class MainActivity : Activity() {
         if (shown.isEmpty()) body(if (c.view.targets.isEmpty()) "Ask a parent to pick TV apps for you (TV manager › Manage)."
             else "No TV apps for you on ${tvs.active()?.label ?: "this TV"}. Switch TV, or ask a parent.", muted = true, top = 8)
         var busy = false
-        // t517u: the remote keys (the parent remote's key path) under the tiles while this child has a session on the TV
+        // t517u: the remote keys under the tiles while this child has a session on the TV. AE-21 (t824u): each key is a command written
+        // to the TV's Firestore doc through Little Explorer (like the parent remote on /me), not an adb key; the status line is the doc's.
         var session: ChildMode.Session? = c.session
-        val controls = childControls(msg)
-        val render = { controls?.visibility = if (session != null) View.VISIBLE else View.GONE }
-        val watch = { s: ChildMode.Session? -> session = s; render(); if (s != null) pollSession(c.studentId, s) { n -> session = n; render() } }
+        val controls = childControls(msg, { session?.path }, { p -> shown.firstOrNull { it.path == p }?.title ?: tvs.active()?.label ?: "TV" })
+        val render = { controls.visibility = if (session != null) View.VISIBLE else View.GONE }
+        val watch = { s: ChildMode.Session? -> session = s; render(); if (s != null) pollSession(c.studentId, s, msg) { n -> session = n; render() } }
         for (t in shown) {
             if (shown.size > 1) body(t.title, top = 16)
             for (app in t.apps) bigButton(app.label) {
@@ -151,7 +152,7 @@ class MainActivity : Activity() {
                 }
             }
         }
-        controls?.let { page.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(70 * 5)).apply { topMargin = dp(12) }) }
+        page.addView(controls, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(70 * 5)).apply { topMargin = dp(12) })
         render()
         if (session != null) watch(session)
         gap(1f)
@@ -180,10 +181,12 @@ class MainActivity : Activity() {
         }
     }
 
-    /** The remote keys for the child screen (hidden until a session runs); null when this phone has no TV to send keys to. */
-    private fun childControls(status: TextView): LinearLayout? {
-        val tv = savedTv() ?: return null
-        val press = keyPress(tv, status, tvs.active()?.label ?: "TV at ${tv.first}")
+    /**
+     * The remote keys for the child screen (hidden until a session runs). [pathOf] = the TV doc of the running session (read at each tap),
+     * [titleOf] = that TV's name for the status line. AE-21: a tap writes a command to that doc (see [pressOnTv]); no adb.
+     */
+    private fun childControls(status: TextView, pathOf: () -> String?, titleOf: (String) -> String): LinearLayout {
+        val press: (Key) -> Unit = { key -> pathOf()?.let { p -> pressOnTv(p, titleOf(p), key, status) } }
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -195,22 +198,57 @@ class MainActivity : Activity() {
         }
     }
 
+    // AE-21: button -> TvDoc command -> Little Explorer's sendCommand (writes the TV doc's `command`) -> the TV's answer (status.remote).
+    private val sendExec by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }   // sends in tap order, one at a time
+    @Volatile private var keyGen = 0
+    @Volatile private var tvMuted: Boolean? = null
+
+    private fun showKeyLine(status: TextView, text: String, bad: Boolean) = runOnUiThread {
+        if (page.tag == "remote") { status.text = text; status.setTextColor(getColor(if (bad) R.color.on_chrome else R.color.on_chrome_muted)) }
+    }
+
+    /** One button on the child screen. A newer tap replaces the wait for the older one's answer; only a problem is shown. */
+    private fun pressOnTv(path: String, title: String, key: Key, status: TextView) {
+        val cmd = TvDoc.command(key, tvMuted) ?: return
+        TvDoc.mutedAfter(cmd)?.let { tvMuted = it }
+        val gen = ++keyGen
+        sendExec.execute {
+            val sent = KioskLink.request(this, "sendCommand", TvDoc.sendParams(path, cmd))
+            val id = (sent as? ChildMode.Answer.Ok)?.result?.optString("id").orEmpty()
+            if (id.isEmpty()) { TvDoc.mutedAfter(cmd)?.let { tvMuted = !it }; return@execute showKeyLine(status, TvDoc.sendError(sent), true) }
+            thread {
+                val start = System.currentTimeMillis()
+                while (gen == keyGen) {
+                    Thread.sleep(TvDoc.RESULT_POLL_MS)
+                    val r = (KioskLink.request(this, "getCommandResult", TvDoc.resultParams(path, id)) as? ChildMode.Answer.Ok)?.result
+                    val line = TvDoc.resultText(r, System.currentTimeMillis() - start >= TvDoc.RESULT_WAIT_MS) ?: continue
+                    if (gen == keyGen) showKeyLine(status, line.ifEmpty { title }, line.isNotEmpty())
+                    return@thread
+                }
+            }
+        }
+    }
+
     private val handler by lazy { android.os.Handler(mainLooper) }
     private var sessionPoll: Runnable? = null
 
     private fun stopSessionPoll() { sessionPoll?.let { handler.removeCallbacks(it) }; sessionPoll = null }
 
     /** While [s] runs: every [ChildMode.SESSION_POLL_MS] read the TV's childSession (and the clock); [update] gets the session, or null when it ended. */
-    private fun pollSession(studentId: String, s: ChildMode.Session, update: (ChildMode.Session?) -> Unit) {
+    private fun pollSession(studentId: String, s: ChildMode.Session, status: TextView, update: (ChildMode.Session?) -> Unit) {
         stopSessionPoll()
-        val target = ChildMode.Target("", s.path, "", emptyList())
         val tick = object : Runnable {
             override fun run() {
                 thread {
-                    val a = KioskLink.request(this@MainActivity, "getCommandResult", ChildMode.statusParams(target))
+                    val a = KioskLink.tvStatus(this@MainActivity, s.path)     // AE-21: the TV doc's status (online, window, keys, muted, childSession)
                     runOnUiThread {
                         if (sessionPoll !== this || page.tag != "remote") return@runOnUiThread
-                        val n = ChildMode.next(s, a, studentId, System.currentTimeMillis())
+                        val now = System.currentTimeMillis()
+                        val n = ChildMode.next(s, a, studentId, now)
+                        TvDoc.status(a, now)?.let { st ->
+                            st.muted?.let { tvMuted = it }
+                            TvDoc.note(st)?.let { status.text = it; status.setTextColor(getColor(R.color.on_chrome)) }
+                        }
                         update(n)
                         if (n != null) handler.postDelayed(this, ChildMode.SESSION_POLL_MS) else sessionPoll = null
                     }
@@ -218,7 +256,7 @@ class MainActivity : Activity() {
             }
         }
         sessionPoll = tick
-        handler.postDelayed(tick, ChildMode.SESSION_POLL_MS)
+        handler.postDelayed(tick, TvDoc.FIRST_STATUS_MS)
     }
 
     /** One key to the saved TV over adb (the parent remote's path, also used under the child's tiles); [status] shows [shown] or what went wrong. */
