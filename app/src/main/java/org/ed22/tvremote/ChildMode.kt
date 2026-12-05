@@ -32,11 +32,52 @@ object ChildMode {
     /** What the remote screen shows: the full remote (parent / old LE), the child screen, or an error with Retry. */
     sealed class Screen {
         object Full : Screen()
-        data class Child(val studentId: String, val name: String, val view: ToolView) : Screen()
+        data class Child(val studentId: String, val name: String, val view: ToolView, val session: Session? = null) : Screen()
         data class Problem(val text: String) : Screen()
     }
 
     data class App(val pkg: String, val label: String)
+
+    /**
+     * CA-12 (Ryan t517u): the child's running session on a TV. While there is one, the child screen shows the remote keys under the app tiles.
+     * [until] = when the time ends (null = no limit), [since] = when this screen learned of it.
+     */
+    data class Session(val path: String, val until: Long?, val since: Long)
+
+    /** A short moment after an open the TV may not have written `status.childSession` yet; an "ended" read inside it is not believed. */
+    const val GRACE_MS = 15_000L
+    const val SESSION_POLL_MS = 10_000L
+
+    /** After a successful open on [path]: the session starts now and runs [limitMs] (null = no limit). */
+    fun opened(path: String, limitMs: Long?, now: Long) = Session(path, limitMs?.let { now + it }, now)
+
+    /** `status.childSession` ({active, studentId, until, ...}) -> a session when it is active for this child on [path] (not past `until`). */
+    fun fromStatus(cs: JSONObject?, studentId: String, path: String, now: Long): Session? {
+        if (cs == null || !cs.optBoolean("active") || cs.optString("studentId") != studentId) return null
+        val until = if (!cs.has("until") || cs.isNull("until")) null else cs.optLong("until")
+        if (until != null && until <= now) return null
+        return Session(path, until, now)
+    }
+
+    /** getCommandResult's `childSession` from one answer (null = none, or no usable answer). */
+    fun statusOf(a: Answer): JSONObject? = (a as? Answer.Ok)?.result?.optJSONObject("childSession")
+
+    /**
+     * The session after a poll: ended once its time is up; kept when the TV still shows it active for this child; when the TV shows it
+     * ended, kept only inside [GRACE_MS] of the open; kept on an answer we could not read (offline), as only the clock ends it then.
+     */
+    fun next(s: Session, a: Answer, studentId: String, now: Long): Session? {
+        if (s.until != null && now >= s.until) return null
+        if (a !is Answer.Ok) return s
+        return if (fromStatus(statusOf(a), studentId, s.path, now) != null || now - s.since < GRACE_MS) s else null
+    }
+
+    /** At screen start: the first shown TV whose status shows this child's session active. */
+    fun firstActive(shown: List<Target>, status: (Target) -> Answer, studentId: String, now: Long): Session? =
+        shown.firstNotNullOfOrNull { t -> fromStatus(statusOf(status(t)), studentId, t.path, now) }
+
+    /** getCommandResult just to read the TV's `childSession` (the answer always carries it; the id only has to be there). */
+    fun statusParams(t: Target): JSONObject = JSONObject().put("target", t.path).put("id", "0")
     data class Target(val id: String, val path: String, val title: String, val apps: List<App>)
     data class ToolView(val allowed: Boolean, val leftMs: Long?, val targets: List<Target>)
 

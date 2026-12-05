@@ -4,7 +4,7 @@ import java.util.concurrent.Executors
 
 /** The keys on the remote screen: Android key codes sent to the TV with `input keyevent`. */
 enum class Key(val code: Int) {
-    UP(19), DOWN(20), LEFT(21), RIGHT(22), OK(23), BACK(4), HOME(3), VOL_UP(24), VOL_DOWN(25), MUTE(164), POWER(26)
+    UP(19), DOWN(20), LEFT(21), RIGHT(22), OK(23), BACK(4), HOME(3), VOL_UP(24), VOL_DOWN(25), MUTE(164), POWER(26), PLAY_PAUSE(85)
 }
 
 /**
