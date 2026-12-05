@@ -82,4 +82,54 @@ class ChildModeTest {
         assertEquals("The TV didn't answer. Is it on?", ChildMode.resultText(r("waiting"), "YouTube", null, true))
         assertEquals("The TV didn't answer. Is it on?", ChildMode.resultText(null, "YouTube", null, true))
     }
+
+    // CA-12 (Ryan t517u): the remote keys under the tiles while the child has a session on the TV
+
+    private val path = "share/library/myItems/kiosk_p_lr"
+    private fun cs(active: Boolean = true, sid: String = "k1", until: Any? = null) =
+        JSONObject("""{"active":$active,"studentId":"$sid","studentName":"Ana","package":"a.b","startedAt":1000,"until":${until ?: "null"}}""")
+    private fun ok(cs: JSONObject?) = ChildMode.Answer.Ok(JSONObject().put("state", "waiting").put("why", "").put("childSession", cs ?: JSONObject.NULL))
+
+    @Test fun sessionFromTheTvStatus() {
+        assertEquals(ChildMode.Session(path, null, 5_000), ChildMode.fromStatus(cs(), "k1", path, 5_000))              // no limit
+        assertEquals(ChildMode.Session(path, 9_000, 5_000), ChildMode.fromStatus(cs(until = 9_000), "k1", path, 5_000))
+        assertNull(ChildMode.fromStatus(cs(until = 5_000), "k1", path, 5_000))                                         // time is up
+        assertNull(ChildMode.fromStatus(cs(active = false), "k1", path, 5_000))                                        // ended
+        assertNull(ChildMode.fromStatus(cs(sid = "k2"), "k1", path, 5_000))                                            // another child's
+        assertNull(ChildMode.fromStatus(null, "k1", path, 5_000))                                                      // no session
+        assertNull(ChildMode.fromStatus(JSONObject(), "k1", path, 5_000))
+        assertEquals(cs().toString(), ChildMode.statusOf(ok(cs()))?.toString()); assertNull(ChildMode.statusOf(ok(null)))
+        assertNull(ChildMode.statusOf(ChildMode.Answer.Old))
+        val t = ChildMode.toolView(tool(null)).targets
+        val a = ChildMode.firstActive(t, { x -> ok(if (x.title == "Living Room") cs() else null) }, "k1", 5_000)
+        assertEquals(path, a?.path)
+        assertNull(ChildMode.firstActive(t, { ok(cs(sid = "k2")) }, "k1", 5_000))                                      // not this child's: no keys
+        assertNull(ChildMode.firstActive(t, { ChildMode.Answer.Old }, "k1", 5_000))                                    // an old LE: tiles only
+        assertEquals("0", ChildMode.statusParams(t[1]).getString("id")); assertEquals(path, ChildMode.statusParams(t[1]).getString("target"))
+    }
+
+    @Test fun sessionAfterAnOpen() {
+        assertEquals(ChildMode.Session(path, 2_705_000, 5_000), ChildMode.opened(path, 2_700_000, 5_000))
+        assertEquals(ChildMode.Session(path, null, 5_000), ChildMode.opened(path, null, 5_000))
+    }
+
+    @Test fun sessionEndsAndKeysHide() {
+        val s = ChildMode.opened(path, 600_000, 0)
+        assertEquals(s, ChildMode.next(s, ok(cs(until = 600_000)), "k1", 30_000))                                      // the TV still shows it
+        assertEquals(s, ChildMode.next(s, ok(null), "k1", 10_000))                                                     // just opened: the TV may not have written it yet
+        assertNull(ChildMode.next(s, ok(null), "k1", ChildMode.GRACE_MS))                                              // the TV shows none -> hide
+        assertNull(ChildMode.next(s, ok(cs(active = false)), "k1", 60_000))                                            // ended (child left / time up)
+        assertNull(ChildMode.next(s, ok(cs(sid = "k2")), "k1", 60_000))                                                // another child took it
+        assertEquals(s, ChildMode.next(s, ChildMode.Answer.Err("offline", ""), "k1", 60_000))                          // no answer: the clock decides
+        assertEquals(s, ChildMode.next(s, ChildMode.Answer.Old, "k1", 60_000))
+        assertNull(ChildMode.next(s, ChildMode.Answer.Err("offline", ""), "k1", 600_000))                              // time is up
+        assertNull(ChildMode.next(s, ok(cs()), "k1", 700_000))
+        val free = ChildMode.opened(path, null, 0)
+        assertEquals(free, ChildMode.next(free, ok(cs()), "k1", 9_999_999))                                            // no limit: only the TV ends it
+        assertNull(ChildMode.next(free, ok(null), "k1", 9_999_999))
+    }
+
+    @Test fun playPauseKey() {
+        assertEquals(85, Key.PLAY_PAUSE.code)    // KEYCODE_MEDIA_PLAY_PAUSE
+    }
 }

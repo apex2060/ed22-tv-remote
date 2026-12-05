@@ -157,6 +157,6 @@ class SetupTest {
     }
 
     @Test fun keyCodesAreTheAndroidOnes() {
-        assertEquals(listOf(19, 20, 21, 22, 23, 4, 3, 24, 25, 164, 26), Key.values().map { it.code })
+        assertEquals(listOf(19, 20, 21, 22, 23, 4, 3, 24, 25, 164, 26, 85), Key.values().map { it.code })
     }
 }

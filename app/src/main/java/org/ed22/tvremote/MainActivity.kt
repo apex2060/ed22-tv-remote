@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stopSessionPoll()
         job?.cancel()
         link.close()
         super.onDestroy()
@@ -95,7 +96,11 @@ class MainActivity : Activity() {
         val r = (t as? ChildMode.Answer.Ok)?.result ?: return ChildMode.Screen.Problem(ChildMode.problem(t))
         learnIdentity()
         if (ChildMode.needsFlag(r)) KioskLink.request(this, "setToolFlag", ChildMode.flagParams())   // once: the next read has it; an old LE just doesn't answer
-        return ChildMode.Screen.Child(sid, name, ChildMode.toolView(r))
+        val view = ChildMode.toolView(r)
+        // t517u: a session already running for this child on the selected TV (the app was reopened) -> the remote keys show at once
+        val running = ChildMode.firstActive(ChildMode.forSelected(view.targets, tvs.active()),
+            { t -> KioskLink.request(this, "getCommandResult", ChildMode.statusParams(t)) }, sid, System.currentTimeMillis())
+        return ChildMode.Screen.Child(sid, name, view, running)
     }
 
     /** CA-12 (Ryan t509u): off the main thread, the active TV's identity over adb when not known yet (backfill for TVs saved before). */
@@ -128,6 +133,11 @@ class MainActivity : Activity() {
         if (shown.isEmpty()) body(if (c.view.targets.isEmpty()) "Ask a parent to pick TV apps for you (TV manager › Manage)."
             else "No TV apps for you on ${tvs.active()?.label ?: "this TV"}. Switch TV, or ask a parent.", muted = true, top = 8)
         var busy = false
+        // t517u: the remote keys (the parent remote's key path) under the tiles while this child has a session on the TV
+        var session: ChildMode.Session? = c.session
+        val controls = childControls(msg)
+        val render = { controls?.visibility = if (session != null) View.VISIBLE else View.GONE }
+        val watch = { s: ChildMode.Session? -> session = s; render(); if (s != null) pollSession(c.studentId, s) { n -> session = n; render() } }
         for (t in shown) {
             if (shown.size > 1) body(t.title, top = 16)
             for (app in t.apps) bigButton(app.label) {
@@ -136,11 +146,14 @@ class MainActivity : Activity() {
                 busy = true
                 msg.text = "Opening ${app.label} on ${t.title}…"
                 thread {
-                    val text = openOnTv(c, t, app)
-                    runOnUiThread { busy = false; if (page.tag == "remote") msg.text = text }
+                    val o = openOnTv(c, t, app)
+                    runOnUiThread { busy = false; if (page.tag == "remote") { msg.text = o.text; if (o.session != null) watch(o.session) } }
                 }
             }
         }
+        controls?.let { page.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(70 * 5)).apply { topMargin = dp(12) }) }
+        render()
+        if (session != null) watch(session)
         gap(1f)
         lightButton("Refresh") { showRemote() }
         if (tvs.all().size > 1) lightButton("Switch TV (${tvs.all().size})") { showTvList(edit = false) }
@@ -148,17 +161,77 @@ class MainActivity : Activity() {
     }
 
     /** Off the main thread: sendCommand, then getCommandResult every 2 s for up to 20 s -> the line to show. */
-    private fun openOnTv(c: ChildMode.Screen.Child, t: ChildMode.Target, app: ChildMode.App): String {
+    private class Opened(val text: String, val session: ChildMode.Session? = null)
+
+    private fun openOnTv(c: ChildMode.Screen.Child, t: ChildMode.Target, app: ChildMode.App): Opened {
         val sent = KioskLink.request(this, "sendCommand", ChildMode.sendParams(t, app.pkg, c.studentId, c.view.leftMs))
-        if (sent is ChildMode.Answer.Err) return ChildMode.sendError(sent)
-        val r = (sent as? ChildMode.Answer.Ok)?.result ?: return "Update Little Explorer, then try again."
+        if (sent is ChildMode.Answer.Err) return Opened(ChildMode.sendError(sent))
+        val r = (sent as? ChildMode.Answer.Ok)?.result ?: return Opened("Update Little Explorer, then try again.")
         val id = r.optString("id")
         val limit = if (r.isNull("limitMs")) null else r.optLong("limitMs")
         val start = System.currentTimeMillis()
         while (true) {
             Thread.sleep(ChildMode.POLL_MS)
-            val res = KioskLink.request(this, "getCommandResult", org.json.JSONObject().put("target", t.path).put("id", id))
-            ChildMode.resultText((res as? ChildMode.Answer.Ok)?.result, app.label, limit, System.currentTimeMillis() - start >= ChildMode.WAIT_MS)?.let { return it }
+            val res = (KioskLink.request(this, "getCommandResult", org.json.JSONObject().put("target", t.path).put("id", id)) as? ChildMode.Answer.Ok)?.result
+            val now = System.currentTimeMillis()
+            ChildMode.resultText(res, app.label, limit, now - start >= ChildMode.WAIT_MS)?.let {
+                return Opened(it, if (res?.optString("state") == "ok") ChildMode.opened(t.path, limit, now) else null)
+            }
+        }
+    }
+
+    /** The remote keys for the child screen (hidden until a session runs); null when this phone has no TV to send keys to. */
+    private fun childControls(status: TextView): LinearLayout? {
+        val tv = savedTv() ?: return null
+        val press = keyPress(tv, status, tvs.active()?.label ?: "TV at ${tv.first}")
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            row(null, Key.UP, null, press)
+            row(Key.LEFT, Key.OK, Key.RIGHT, press)
+            row(null, Key.DOWN, null, press)
+            row(Key.BACK, Key.PLAY_PAUSE, Key.HOME, press)
+            row(Key.VOL_DOWN, Key.MUTE, Key.VOL_UP, press)
+        }
+    }
+
+    private val handler by lazy { android.os.Handler(mainLooper) }
+    private var sessionPoll: Runnable? = null
+
+    private fun stopSessionPoll() { sessionPoll?.let { handler.removeCallbacks(it) }; sessionPoll = null }
+
+    /** While [s] runs: every [ChildMode.SESSION_POLL_MS] read the TV's childSession (and the clock); [update] gets the session, or null when it ended. */
+    private fun pollSession(studentId: String, s: ChildMode.Session, update: (ChildMode.Session?) -> Unit) {
+        stopSessionPoll()
+        val target = ChildMode.Target("", s.path, "", emptyList())
+        val tick = object : Runnable {
+            override fun run() {
+                thread {
+                    val a = KioskLink.request(this@MainActivity, "getCommandResult", ChildMode.statusParams(target))
+                    runOnUiThread {
+                        if (sessionPoll !== this || page.tag != "remote") return@runOnUiThread
+                        val n = ChildMode.next(s, a, studentId, System.currentTimeMillis())
+                        update(n)
+                        if (n != null) handler.postDelayed(this, ChildMode.SESSION_POLL_MS) else sessionPoll = null
+                    }
+                }
+            }
+        }
+        sessionPoll = tick
+        handler.postDelayed(tick, ChildMode.SESSION_POLL_MS)
+    }
+
+    /** One key to the saved TV over adb (the parent remote's path, also used under the child's tiles); [status] shows [shown] or what went wrong. */
+    private fun keyPress(tv: Pair<String, Int>, status: TextView, shown: String): (Key) -> Unit = { key ->
+        link.send(tv.first, tv.second, key) { err ->
+            runOnUiThread {
+                if (err == null) tvs.worked(tv.first, tv.second, SavedTv.Keys.ALLOWED)   // it answered: last seen now
+                if (err == null && tvs.active()?.deviceId.isNullOrEmpty()) thread { learnIdentity(once = true) }   // backfill (CA-12)
+                if (page.tag == "remote") {
+                    status.text = err ?: shown
+                    status.setTextColor(getColor(if (err == null) R.color.on_chrome_muted else R.color.on_chrome))
+                }
+            }
         }
     }
 
@@ -173,18 +246,7 @@ class MainActivity : Activity() {
         } else {
             val shown = tvs.active()?.label ?: "TV at ${tv.first}"
             val status = body(shown, muted = true)
-            val press = { key: Key ->
-                link.send(tv.first, tv.second, key) { err ->
-                    runOnUiThread {
-                        if (err == null) tvs.worked(tv.first, tv.second, SavedTv.Keys.ALLOWED)   // it answered: last seen now
-                        if (err == null && tvs.active()?.deviceId.isNullOrEmpty()) thread { learnIdentity(once = true) }   // backfill (CA-12)
-                        if (page.tag == "remote") {
-                            status.text = err ?: shown
-                            status.setTextColor(getColor(if (err == null) R.color.on_chrome_muted else R.color.on_chrome))
-                        }
-                    }
-                }
-            }
+            val press = keyPress(tv, status, shown)
             val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             page.addView(pad, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(8) })
             pad.row(null, Key.UP, null, press)
@@ -257,7 +319,7 @@ class MainActivity : Activity() {
     }
 
     private val labels = mapOf(Key.UP to "▲", Key.DOWN to "▼", Key.LEFT to "◀", Key.RIGHT to "▶", Key.OK to "OK", Key.BACK to "Back",
-        Key.HOME to "Home", Key.VOL_UP to "Vol +", Key.VOL_DOWN to "Vol −", Key.MUTE to "Mute", Key.POWER to "Power")
+        Key.HOME to "Home", Key.VOL_UP to "Vol +", Key.VOL_DOWN to "Vol −", Key.MUTE to "Mute", Key.POWER to "Power", Key.PLAY_PAUSE to "▶❚❚")
 
     private fun LinearLayout.row(a: Key?, b: Key?, c: Key?, press: (Key) -> Unit) {
         val r = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER }
@@ -538,7 +600,7 @@ class MainActivity : Activity() {
 
     // --- Little view helpers ---
 
-    private fun start(tag: String) { page.removeAllViews(); page.tag = tag }
+    private fun start(tag: String) { stopSessionPoll(); page.removeAllViews(); page.tag = tag }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
